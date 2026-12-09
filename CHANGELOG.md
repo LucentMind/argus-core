@@ -98,6 +98,15 @@
   of a fork silently lost full context. The anchor is now derived from the session's own
   transcript when it is missing; any doubt (a pruned transcript, a failed attempt beside an
   identical retry, a turn with no reply) still falls back to the summary, as before.
+- A connector tool its MCP server marks `destructiveHint: true` is now rated HIGH, whatever its
+  name: each call gets its own approval card with no session grant, and an unattended run
+  denies it. Before, only names Argus knew about (destructive verbs, Rovo v2's
+  `executeDestructive`) were HIGH, so a destructive tool with a neutral or read-shaped name could
+  get a MEDIUM session grant or run with no card at all. Annotations are the server's claim, so
+  they only ever raise a rating: `readOnlyHint` or `destructiveHint: false` lowers nothing below
+  the name rule, and a per-tool risk override still wins. Argus reads them when it lists a
+  connector's tools (Test connection on Settings → Connectors, or opening Settings → Health); a
+  connector not listed since this update keeps its name-based ratings until then.
 
 ### Fixed
 

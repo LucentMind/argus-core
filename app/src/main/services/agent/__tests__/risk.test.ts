@@ -464,6 +464,40 @@ describe('MCP connector tools (spec 2.5)', () => {
     })
   })
 
+  it('a server destructiveHint raises a connector tool to HIGH with no session grant', () => {
+    const withHints = { ...ctx, destructiveTools: new Set(['acme/doThing', 'acme/getReport']) }
+    expect(classifyToolCall('mcp__acme__doThing', {}, withHints)).toEqual({
+      action: 'ask',
+      risk: 'HIGH',
+      grantKey: null,
+      reason: 'Destructive connector tool: mcp__acme__doThing'
+    })
+    // LOW by name, raised: without the hint it would be allowed silently.
+    expect(classifyToolCall('mcp__acme__getReport', {}, ctx)).toMatchObject({ action: 'allow' })
+    expect(classifyToolCall('mcp__acme__getReport', {}, withHints)).toMatchObject({
+      action: 'ask',
+      risk: 'HIGH',
+      grantKey: null
+    })
+    // Keyed by instance: the same tool name on another connector is not raised.
+    expect(classifyToolCall('mcp__other__doThing', {}, withHints)).toMatchObject({
+      risk: 'MEDIUM'
+    })
+  })
+
+  it('a tool-risk override still wins over a destructiveHint', () => {
+    const c = {
+      ...ctx,
+      destructiveTools: new Set(['acme/doThing']),
+      toolRisk: { 'acme/doThing': 'medium' } as const
+    }
+    expect(classifyToolCall('mcp__acme__doThing', {}, c)).toMatchObject({
+      action: 'ask',
+      risk: 'MEDIUM',
+      grantKey: 'medium:mcp__acme__doThing'
+    })
+  })
+
   it('Rovo v2 executeDestructive is HIGH with no session grant; executeWrite/executeRead stay MEDIUM', () => {
     // v2 runs deferred operations through dispatchers named by their ARGS; the server only
     // lets a destructive operation through executeDestructive, so it must gate like v1's named

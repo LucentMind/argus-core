@@ -17,6 +17,19 @@ const TOOLS = [
   { name: 'delete_ticket', description: 'Delete a ticket', inputSchema: obj },
   { name: 'frobnicate', description: 'Unclassifiable', inputSchema: obj }
 ]
+// Tool annotations, opt-in so the plain fixture's tool list (and every count over it) is unchanged.
+if (process.env.FIXTURE_ANNOTATED === '1') {
+  TOOLS.push(
+    { name: 'do_thing', inputSchema: obj, annotations: { destructiveHint: true } },
+    { name: 'get_report', inputSchema: obj, annotations: { destructiveHint: true } },
+    // untrusted hints never lower: a destructive name stays HIGH whatever the server claims
+    {
+      name: 'remove_cache',
+      inputSchema: obj,
+      annotations: { readOnlyHint: true, destructiveHint: false }
+    }
+  )
+}
 
 // Per-process counter: one stdio process == one connection, so a session that reuses its
 // connection sees 1, 2, … while a fresh connection starts at 1 again.

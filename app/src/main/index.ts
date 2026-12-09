@@ -165,6 +165,7 @@ import { buildJiraScopeResolver } from './services/jiraScopeResolver'
 import type { JiraAttachmentInfo, JiraResult } from '../shared/jira'
 import {
   connectorConfig,
+  destructiveToolKeys,
   type ConnectorsPayload,
   type HttpConnectorConfig
 } from '../shared/connectors'
@@ -2204,6 +2205,7 @@ function registerIpc(): void {
     onAuthFailure: () => authCache.onAuthFailure(),
     onAuthVerified: () => authCache.onAuthVerified(),
     toolRisk: () => toolRiskStore.get(),
+    destructiveTools: () => destructiveToolKeys(connectorRegistry.get()),
     // Thunk, not a resolved value: editing the watermark in Settings takes effect on the next
     // post without restarting the session.
     githubWatermark: () => settingsService.get().watermark.github,
@@ -2660,6 +2662,7 @@ function registerIpc(): void {
       // CLIs denied, and (agentAccess) memory topics the user disabled injected anyway.
       agentAccess: () => agentAccessStore.get(),
       toolRisk: () => toolRiskStore.get(),
+      destructiveTools: () => destructiveToolKeys(connectorRegistry.get()),
       packCliNames: () => packRegistry.binaryDecls().flatMap(({ decl }) => decl.names),
       resolvePrompt,
       // Same value AgentService is given above (line ~1631) — not a second corpus service, so

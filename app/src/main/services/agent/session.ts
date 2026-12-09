@@ -136,6 +136,9 @@ export interface SessionDeps {
   unattended?: boolean
   /** Live tool-risk overrides, re-read on every permission decision. */
   toolRisk?: () => Record<string, RiskLevel>
+  /** Live set of connector tools the server marked `destructiveHint: true`, keyed
+   *  '<instanceId>/<toolName>'; re-read on every permission decision, like `toolRisk`. */
+  destructiveTools?: () => ReadonlySet<string>
   /** Live agent-access overrides (skills/memory), re-read at construction. */
   agentAccess?: () => AgentAccess
   /** Connector servers composed for this session (new sessions only). */
@@ -616,10 +619,7 @@ export class CaseSession {
           return // handleToolRequest is the sole writer for this call in every other mode
         }
         if (this.claimToolCallAudit(toolCallId)) return
-        const risk = classifyToolCall(toolName, input, {
-          ...this.riskCtx,
-          toolRisk: this.deps.toolRisk?.()
-        }).risk
+        const risk = classifyToolCall(toolName, input, this.liveRiskCtx()).risk
         this.logToolCall(toolName, input, risk, 'auto', 0)
       },
       // Tag the cursor with the driver that produced it — sessionCursor gates resume on
@@ -1112,6 +1112,16 @@ export class CaseSession {
     return false
   }
 
+  /** The risk context with its live parts re-read. Every classification site goes through this,
+   *  so the audit seam, both deny seams and the interactive ask all see the same inputs. */
+  private liveRiskCtx(): RiskContext {
+    return {
+      ...this.riskCtx,
+      toolRisk: this.deps.toolRisk?.(),
+      destructiveTools: this.deps.destructiveTools?.()
+    }
+  }
+
   /** Classify a tool call WITHOUT opening an approval card (the driver's classifyOnly seam).
    *  A permission-mode short-circuit that suppresses the *ask* (Copilot acceptEdits) calls this
    *  so a *deny* verdict — an out-of-sandbox or read-only-root write — is still enforced. The
@@ -1122,10 +1132,7 @@ export class CaseSession {
     input: Record<string, unknown>
   ): { action: 'allow' | 'ask' | 'deny'; reason?: string } {
     const started = Date.now()
-    const verdict = classifyToolCall(toolName, input, {
-      ...this.riskCtx,
-      toolRisk: this.deps.toolRisk?.()
-    })
+    const verdict = classifyToolCall(toolName, input, this.liveRiskCtx())
     // Seam 2 of 2 for unattended runs. A caller of this seam has ALREADY decided to suppress
     // the ask; returning 'ask' here would let it fall through to its own auto-accept, so the
     // ask must become a deny before it is returned — not just in handleToolRequest.
@@ -1171,10 +1178,7 @@ export class CaseSession {
     if (toolName === 'AskUserQuestion') return this.handleUserQuestion(input, opts, alreadyAudited)
 
     const started = Date.now()
-    const verdict = classifyToolCall(toolName, input, {
-      ...this.riskCtx,
-      toolRisk: this.deps.toolRisk?.()
-    })
+    const verdict = classifyToolCall(toolName, input, this.liveRiskCtx())
     const log = (decision: string): void => {
       // `alreadyAudited` true here means the observation seam (onToolObserved) already
       // claimed this toolCallId and wrote its own row. Under the effectivePermissionMode

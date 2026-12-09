@@ -36,6 +36,7 @@ export interface RoutineTurnRunnerDeps {
    *  memory topic the user disabled. */
   agentAccess: () => AgentAccess
   toolRisk?: () => Record<string, RiskLevel>
+  destructiveTools?: () => ReadonlySet<string>
   packCliNames?: () => string[]
   /** Known-defects corpus, forwarded to the background session. Without it a routine's
    *  dup-check silently finds nothing — see background.ts's SESSION-SHAPE DEPS note. */
@@ -113,6 +114,7 @@ export function createRoutineTurnRunner(
         packCliNames: deps.packCliNames?.() ?? [],
         agentAccess: deps.agentAccess,
         toolRisk: deps.toolRisk,
+        destructiveTools: deps.destructiveTools,
         defectCorpus: deps.defectCorpus,
         githubWatermark: deps.githubWatermark,
         onEvent: deps.onEvent,
