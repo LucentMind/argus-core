@@ -15,7 +15,7 @@ const STATE_LABEL: Record<WorktreeListItem['state'], string> = {
   clean: 'clean',
   dirty: 'uncommitted changes',
   'local-commits': 'unpushed commits',
-  unknown: 'repository not found'
+  unknown: 'could not be checked'
 }
 
 /** A row's size: a number, "—" once it settled without one, "…" while it is still measured. */
