@@ -470,6 +470,22 @@ describe('McpOAuth', () => {
     expect(secrets.has('mcp/rovo/tokens')).toBe(false)
     expect(secrets.has('mcp/rovo/client')).toBe(false)
   })
+
+  it('grantedScopes: split scope of the stored grant; null when absent, blank or corrupt', () => {
+    const oauth = new McpOAuth(secrets, async () => {}, vi.fn() as unknown as AuthLike)
+    expect(oauth.grantedScopes('rovo')).toBeNull()
+    secrets.set(
+      'mcp/rovo/tokens',
+      JSON.stringify({ access_token: 'a', scope: ' read:jira-work  write:jira-work ' })
+    )
+    expect(oauth.grantedScopes('rovo')).toEqual(['read:jira-work', 'write:jira-work'])
+    secrets.set('mcp/rovo/tokens', JSON.stringify({ access_token: 'a' }))
+    expect(oauth.grantedScopes('rovo')).toBeNull()
+    secrets.set('mcp/rovo/tokens', JSON.stringify({ access_token: 'a', scope: '   ' }))
+    expect(oauth.grantedScopes('rovo')).toBeNull()
+    secrets.set('mcp/rovo/tokens', '{not json')
+    expect(oauth.grantedScopes('rovo')).toBeNull()
+  })
 })
 
 describe('confidential client', () => {

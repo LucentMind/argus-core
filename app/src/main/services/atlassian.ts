@@ -85,10 +85,33 @@ export interface OAuthLike {
   status(instanceId: string): 'authorized' | 'not-authorized' | 'error'
   accessToken(instanceId: string): string | null
   refresh(instanceId: string, serverUrl: string): Promise<boolean>
+  grantedScopes?(instanceId: string): string[] | null
+}
+
+/** 'rest' = classic Jira/Confluence REST via api.atlassian.com (v1 tokens).
+ *  'mcp'  = Rovo MCP v2 tools (v2 tokens carry only *:agent-interface scopes). */
+export type AtlassianTransport = 'rest' | 'mcp'
+
+/**
+ * REST needs a classic scope; a v2 token never has one and cannot get one (spec §1). With no
+ * recorded scopes (a refresh response may omit them) the connector URL decides: /v1/ → REST.
+ */
+export function atlassianTransport(scopes: string[] | null, serverUrl: string): AtlassianTransport {
+  if (scopes?.some((s) => s.includes('jira-work'))) return 'rest'
+  if (!scopes || scopes.length === 0) {
+    try {
+      if (new URL(serverUrl).pathname.startsWith('/v1/')) return 'rest'
+    } catch {
+      /* unparseable URL: not v1 */
+    }
+  }
+  return 'mcp'
 }
 
 export interface AtlassianAuth {
   instanceId: string
+  /** Set whenever `oauth` is; undefined reads as 'rest'. */
+  transport?: AtlassianTransport
   /** Present iff the rovo connector's OAuth is authorized. */
   oauth?: {
     serverUrl: string // config.url, for refresh
@@ -120,6 +143,7 @@ export function resolveAtlassianCreds(connectors: ConnectorMap, oauth: OAuthLike
         await oauth.refresh(instanceId, serverUrl)
       }
     }
+    auth.transport = atlassianTransport(oauth.grantedScopes?.(instanceId) ?? null, serverUrl)
   }
   return auth
 }

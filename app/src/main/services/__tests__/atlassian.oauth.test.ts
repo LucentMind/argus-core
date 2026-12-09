@@ -4,7 +4,8 @@ import {
   AtlassianError,
   resolveAtlassianCreds,
   AtlassianClient,
-  atlassianRestConfigured
+  atlassianRestConfigured,
+  atlassianTransport
 } from '../atlassian'
 import type { ConnectorMap } from '../../../shared/connectors'
 import type { OAuthLike, AtlassianAuth } from '../atlassian'
@@ -314,5 +315,73 @@ describe('health', () => {
       refresh: async () => false
     }
     expect(atlassianRestConfigured(conn, erroredOAuth)).toBe(true)
+  })
+})
+
+describe('atlassianTransport', () => {
+  const V1 = 'https://mcp.atlassian.com/v1/mcp/authv2'
+  const V2 = 'https://mcp.atlassian.com/v2/mcp'
+
+  it('classic jira-work scope → rest, whatever the URL', () => {
+    expect(atlassianTransport(['offline_access', 'read:jira-work'], V2)).toBe('rest')
+    expect(atlassianTransport(['write:jira-work'], V1)).toBe('rest')
+  })
+
+  it('agent-interface-only scopes → mcp, even on a v1 URL', () => {
+    // read:jira:agent-interface contains "jira" but not "jira-work" — the v2 token captured live
+    expect(
+      atlassianTransport(['read:jira:agent-interface', 'write:jira:agent-interface'], V2)
+    ).toBe('mcp')
+    expect(atlassianTransport(['read:jira:agent-interface'], V1)).toBe('mcp')
+  })
+
+  it('no recorded scopes: a /v1/ path → rest, anything else → mcp', () => {
+    expect(atlassianTransport(null, V1)).toBe('rest')
+    expect(atlassianTransport([], 'https://mcp.atlassian.com/v1/sse')).toBe('rest')
+    expect(atlassianTransport(null, V2)).toBe('mcp')
+    expect(atlassianTransport(null, 'not a url')).toBe('mcp')
+  })
+})
+
+describe('resolveAtlassianCreds transport', () => {
+  const withUrl = (url: string): ConnectorMap =>
+    ({
+      rovo: { preset: 'rovo', enabled: true, config: { url, transport: 'http', oauth: true } }
+    }) as unknown as ConnectorMap
+  const oauthWith = (scopes: string[] | null): OAuthLike => ({
+    status: () => 'authorized',
+    accessToken: () => 'tok',
+    refresh: async () => true,
+    grantedScopes: () => scopes
+  })
+
+  it('sets transport from the granted scopes on every call (no restart needed)', () => {
+    let scopes: string[] | null = ['read:jira-work']
+    const oauth: OAuthLike = { ...oauthWith(null), grantedScopes: () => scopes }
+    const map = withUrl('https://mcp.atlassian.com/v2/mcp')
+    expect(resolveAtlassianCreds(map, oauth).transport).toBe('rest')
+    scopes = ['read:jira:agent-interface']
+    expect(resolveAtlassianCreds(map, oauth).transport).toBe('mcp')
+  })
+
+  it('an OAuthLike without grantedScopes falls back to the URL', () => {
+    const noScopes: OAuthLike = {
+      status: () => 'authorized',
+      accessToken: () => 'tok',
+      refresh: async () => true
+    }
+    expect(
+      resolveAtlassianCreds(withUrl('https://mcp.atlassian.com/v1/mcp/authv2'), noScopes).transport
+    ).toBe('rest')
+    expect(
+      resolveAtlassianCreds(withUrl('https://mcp.atlassian.com/v2/mcp'), noScopes).transport
+    ).toBe('mcp')
+  })
+
+  it('leaves transport unset when not authorized', () => {
+    const oauth: OAuthLike = { ...oauthWith(null), status: () => 'not-authorized' }
+    expect(
+      resolveAtlassianCreds(withUrl('https://mcp.atlassian.com/v2/mcp'), oauth).transport
+    ).toBeUndefined()
   })
 })

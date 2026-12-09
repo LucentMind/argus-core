@@ -588,6 +588,20 @@ export class McpOAuth {
     }
   }
 
+  /** Scopes the stored grant was issued with, or null when none are recorded. A refresh
+   *  response may omit `scope`; callers fall back to the connector URL then (spec §8.4). */
+  grantedScopes(instanceId: string): string[] | null {
+    const raw = this.secrets.resolve(`mcp/${instanceId}/tokens`)
+    if (raw == null) return null
+    try {
+      const t = JSON.parse(raw) as { scope?: unknown }
+      if (typeof t.scope !== 'string' || !t.scope.trim()) return null
+      return t.scope.trim().split(/\s+/)
+    } catch {
+      return null
+    }
+  }
+
   /** Sync read for compose/probe; null when absent or within 60 s of expiry. */
   accessToken(instanceId: string): string | null {
     const raw = this.secrets.resolve(`mcp/${instanceId}/tokens`)
