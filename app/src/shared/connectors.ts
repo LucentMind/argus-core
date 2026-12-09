@@ -72,18 +72,26 @@ const MEDIUM_WORDS = new Set(['create', 'update', 'add', 'comment', 'edit'])
  * says nothing about how destructive one call is. They are rated as the worst operation they
  * can run. Exact names only: these are specific servers' tools, not a verb convention.
  *
- * - `executeWrite`: Atlassian Rovo v2 (`/v2/mcp`) routes deferred operations through
- *   `executeWrite {cloudId, name, inputs}` — a transition or delete that v1 exposed as a named
- *   tool (HIGH by `HIGH_RE`) arrives here instead. HIGH also means no session grant, so one
- *   approved write can never silently cover the next. Its sibling `executeRead` is left to
- *   the convention (MEDIUM).
+ * Atlassian Rovo v2 (`/v2/mcp`) runs its ~450 deferred operations through three dispatchers,
+ * `executeRead` / `executeWrite` / `executeDestructive` `{cloudId, name, inputs}`, and the
+ * server refuses (403) an operation sent through the wrong one (checked live 2026-12-09):
+ *
+ * - `executeDestructive` ("deletes or irreversibly changes data", `destructiveHint: true`) is
+ *   the ONLY route for v2's destructive operations (removals, permission revokes, closing a
+ *   sprint), so it is HIGH like v1's named destructive tools.
+ * - `executeWrite` (creates and edits, `destructiveHint: false`) is HIGH too, not MEDIUM like
+ *   v1's named creates: one tool name covers every deferred write, so a MEDIUM session grant
+ *   on it would silently approve all of them, where a v1 grant covered one operation.
+ * - `executeRead` is left to the convention (MEDIUM).
+ *
+ * HIGH also means no session grant: each call is reviewed on its own card.
  *
  * This is the classifier rather than a default `toolRisk` override on the Rovo preset because
  * every consumer — both permission seams in risk.ts and the discovery list in mcp.ts — falls
  * back to this function, keyed only by tool name; an override would have to be seeded per
  * instance id at each call site, and a user override still wins over this either way.
  */
-const HIGH_NAMES = new Set(['executeWrite'])
+const HIGH_NAMES = new Set(['executeDestructive', 'executeWrite'])
 
 /** First word of a camelCase / snake_case / kebab-case tool name, lowercased. */
 function firstWord(name: string): string {
