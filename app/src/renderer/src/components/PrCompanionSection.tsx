@@ -326,19 +326,34 @@ export function PrCompanionSection({
     setKeptCheckout(res.checkout && state ? { slug, name: res.checkout.name, state } : null)
   }
 
+  /** Never rejects. Everything after the first await uses only the values captured here: the
+   *  section can move to another case while the confirm is open. */
   async function removeKeptCheckout(): Promise<void> {
     if (!keptCheckout) return
-    const { name, state } = keptCheckout
-    const ok = await confirm({
-      title: 'Remove checkout?',
-      message: `${name} ${describeWorktreeState(state)}. Removing the checkout discards that.`,
-      confirmLabel: 'Remove checkout',
-      danger: true
-    })
-    if (!ok) return
-    const outcome = await window.argus.worktrees.remove(name, { force: true })
-    const still = keptStateOf(outcome)
-    setKeptCheckout(still ? { slug, name, state: still } : null)
+    const { slug: keptSlug, name, state } = keptCheckout
+    // No action while the case is working (the button is not offered then either).
+    if (state === 'busy') return
+    // `failed` was CLEAN when it was asked to leave; it only could not be renamed. Nothing true
+    // can be said about what would be lost, so it is retried WITHOUT force: if it holds work by
+    // now, the answer is `kept` with the reason, and the next click asks properly.
+    const force = state !== 'failed'
+    if (force) {
+      const ok = await confirm({
+        title: 'Remove checkout?',
+        message: `${name} ${describeWorktreeState(state)}. Removing the checkout discards that.`,
+        confirmLabel: 'Remove checkout',
+        danger: true
+      })
+      if (!ok) return
+    }
+    let still: WorktreeKeptState | null
+    try {
+      still = keptStateOf(await window.argus.worktrees.remove(name, { force }))
+    } catch {
+      // Whatever happened, the checkout cannot be assumed gone.
+      still = 'failed'
+    }
+    setKeptCheckout(still ? { slug: keptSlug, name, state: still } : null)
   }
 
   async function linkPr(input: string): Promise<void> {

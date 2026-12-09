@@ -977,6 +977,56 @@ describe('PrCompanionSection: a checkout that outlived its unlink', () => {
     expect(screen.getByRole('status')).toHaveTextContent('has commits that no branch keeps')
   })
 
+  it('a checkout held open by another program is retried without force and without a confirm', async () => {
+    keptAs({ result: 'failed', error: 'EPERM' })
+    removeMock().mockResolvedValue({ result: 'removed' })
+    render(<PrCompanionSection slug="c1" mode="review" onAnalyze={() => {}} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Unlink pull request' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('is held open by another program')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove checkout' }))
+
+    await waitFor(() =>
+      expect(removeMock()).toHaveBeenCalledWith('widget-c1-pr42', { force: false })
+    )
+    expect(confirm).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+  })
+
+  it('says what the retried checkout holds now, so the next click asks properly', async () => {
+    keptAs({ result: 'failed', error: 'EPERM' })
+    removeMock().mockResolvedValue({ result: 'kept', state: 'dirty' })
+    render(<PrCompanionSection slug="c1" mode="review" onAnalyze={() => {}} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Unlink pull request' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove checkout' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('has uncommitted changes')
+    )
+    expect(confirm).not.toHaveBeenCalled()
+
+    removeMock().mockResolvedValue({ result: 'removed', discarded: 'dirty' })
+    await userEvent.click(screen.getByRole('button', { name: 'Remove checkout' }))
+    expect(confirm).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(removeMock()).toHaveBeenLastCalledWith('widget-c1-pr42', { force: true })
+    )
+  })
+
+  it('keeps the line, as held open, when the remove call itself fails', async () => {
+    keptAs({ result: 'kept', state: 'dirty' })
+    removeMock().mockRejectedValue(new Error('ipc gone'))
+    render(<PrCompanionSection slug="c1" mode="review" onAnalyze={() => {}} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Unlink pull request' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove checkout' }))
+
+    await waitFor(() => expect(removeMock()).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('is held open by another program')
+    )
+    expect(screen.getByRole('button', { name: 'Remove checkout' })).toBeInTheDocument()
+  })
+
   it('offers no Remove checkout while the case is working', async () => {
     keptAs({ result: 'busy' })
     render(<PrCompanionSection slug="c1" mode="review" onAnalyze={() => {}} />)
