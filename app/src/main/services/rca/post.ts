@@ -156,9 +156,11 @@ export async function postRcaReport(deps: PostRcaDeps, slug: string): Promise<Po
             name: 'getConfluenceSpace',
             inputs: { spaceIdOrKey: cfg.confluenceSpaceKey }
           })) as { id?: unknown }
+          if (space.id == null || String(space.id) === '')
+            throw new Error(`Confluence space ${cfg.confluenceSpaceKey} has no id`)
           const created = (await deps.rovoTool!(rovo, 'createConfluenceContent', {
             cloudId,
-            parent: { spaceId: String(space.id ?? '') },
+            parent: { spaceId: String(space.id) },
             contentType: 'page',
             title,
             body: { format: 'markdown', value: techMd }
