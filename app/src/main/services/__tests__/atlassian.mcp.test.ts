@@ -1,0 +1,205 @@
+import { describe, it, expect } from 'vitest'
+import { AtlassianClient, AtlassianError } from '../atlassian'
+import {
+  CLOUD,
+  SITE,
+  RESOURCES,
+  V2_ISSUE,
+  REST_ISSUE,
+  LINK_TYPES,
+  MCP_AUTH,
+  fakeRovo,
+  protocolError
+} from './fixtures/rovoV2'
+
+const noFetch = (async () => {
+  throw new Error('the MCP backend must not call the REST gateway')
+}) as unknown as typeof fetch
+
+const base = { getAccessibleAtlassianResources: () => RESOURCES }
+
+function mcpClient(handlers: Record<string, (a: Record<string, unknown>) => unknown>): {
+  client: AtlassianClient
+  rovo: ReturnType<typeof fakeRovo>
+} {
+  const rovo = fakeRovo({ ...base, ...handlers })
+  const client = new AtlassianClient(
+    MCP_AUTH,
+    noFetch,
+    15000,
+    60000,
+    () => ['Cloners'],
+    rovo.factory
+  )
+  return { client, rovo }
+}
+
+/** REST twin of the MCP client, serving REST_ISSUE — the "callers do not change" baseline. */
+const restClient = (): AtlassianClient =>
+  new AtlassianClient(
+    () => ({
+      instanceId: 'rovo',
+      transport: 'rest',
+      oauth: { serverUrl: 'https://mcp', accessToken: () => 'tok', refresh: async () => undefined }
+    }),
+    (async (url: string) => {
+      if (url.endsWith('/oauth/token/accessible-resources'))
+        return Response.json([{ id: CLOUD, url: SITE, scopes: ['read:jira-work'] }])
+      if (url.includes('/rest/api/3/issue/NAV-7?')) return Response.json(REST_ISSUE)
+      return new Response('nope', { status: 404 })
+    }) as unknown as typeof fetch,
+    15000,
+    60000,
+    () => ['Cloners']
+  )
+
+describe('AtlassianClient over Rovo MCP: getIssue', () => {
+  it('calls getJiraIssue with view full + markdown and never a fields list', async () => {
+    const { client, rovo } = mcpClient({ getJiraIssue: () => V2_ISSUE })
+    await client.getIssue('NAV-7')
+    const call = rovo.calls.find((c) => c.name === 'getJiraIssue')!
+    expect(call.args).toEqual({
+      cloudId: CLOUD,
+      issueIdOrKey: 'NAV-7',
+      view: 'full',
+      responseContentFormat: 'markdown'
+    })
+  })
+
+  it('returns exactly what the REST backend returns for the same ticket', async () => {
+    const mcp = await mcpClient({ getJiraIssue: () => V2_ISSUE }).client.getIssue('NAV-7')
+    const rest = await restClient().getIssue('NAV-7')
+    expect(mcp.preview).toEqual(rest.preview)
+    expect(mcp.descriptionMarkdown.trim()).toBe(rest.descriptionMarkdown.trim())
+  })
+
+  it('reads clone links from the full view', async () => {
+    const withLink = {
+      ...V2_ISSUE,
+      fields: {
+        ...V2_ISSUE.fields,
+        issuelinks: [
+          {
+            id: '10000',
+            type: { id: '10001', name: 'Cloners', inward: 'is cloned by', outward: 'clones' },
+            outwardIssue: { key: 'NAV-8', fields: { summary: 'CLONE - Route flickers' } }
+          }
+        ]
+      }
+    }
+    const { preview } = await mcpClient({ getJiraIssue: () => withLink }).client.getIssue('NAV-7')
+    expect(preview.cloneLinks).toEqual([
+      { key: 'NAV-8', summary: 'CLONE - Route flickers', direction: 'clones' }
+    ])
+  })
+
+  it('maps an attachment without mimeType to an empty string', async () => {
+    const noMime = {
+      ...V2_ISSUE,
+      fields: {
+        ...V2_ISSUE.fields,
+        attachment: [{ id: '1', filename: 'a.bin', size: 1, created: '2026-12-09T15:19+0100' }]
+      }
+    }
+    const { preview } = await mcpClient({ getJiraIssue: () => noMime }).client.getIssue('NAV-7')
+    expect(preview.attachments[0].mimeType).toBe('')
+  })
+
+  it('maps a missing issue to not-found with the instance id', async () => {
+    const { client } = mcpClient({
+      getJiraIssue: () => protocolError(404, 'Issue "NAV-9" not found')
+    })
+    await expect(client.getIssue('NAV-9')).rejects.toMatchObject({
+      code: 'not-found',
+      instanceId: 'rovo'
+    })
+  })
+
+  it('opens one session per call, resolves the site once, and always closes', async () => {
+    const { client, rovo } = mcpClient({ getJiraIssue: () => V2_ISSUE })
+    await client.getIssue('NAV-7')
+    await client.getIssue('NAV-7')
+    expect(rovo.stats()).toEqual({ opened: 2, closed: 2 })
+    expect(rovo.calls.filter((c) => c.name === 'getAccessibleAtlassianResources')).toHaveLength(1)
+    expect(client.cachedSiteUrl('rovo')).toBe(SITE)
+  })
+
+  it('closes the session when the call fails', async () => {
+    const { client, rovo } = mcpClient({ getJiraIssue: () => protocolError(500, 'x') })
+    await expect(client.getIssue('NAV-7')).rejects.toBeInstanceOf(AtlassianError)
+    expect(rovo.stats().closed).toBe(rovo.stats().opened)
+  })
+
+  it('maps a connect failure: 401-ish → auth, anything else → network', async () => {
+    const failing = (msg: string): AtlassianClient =>
+      new AtlassianClient(
+        MCP_AUTH,
+        noFetch,
+        15000,
+        60000,
+        () => [],
+        async () => {
+          throw new Error(msg)
+        }
+      )
+    await expect(
+      failing('Error POSTing to endpoint (HTTP 401)').getIssue('NAV-7')
+    ).rejects.toMatchObject({
+      code: 'auth'
+    })
+    await expect(
+      failing('connect timed out after 15000ms').getIssue('NAV-7')
+    ).rejects.toMatchObject({
+      code: 'network'
+    })
+  })
+})
+
+describe('AtlassianClient over Rovo MCP: link types, probe, site url', () => {
+  it('issueLinkTypes reads listJiraIssueLinkTypes via executeRead', async () => {
+    const { client, rovo } = mcpClient({ 'executeRead:listJiraIssueLinkTypes': () => LINK_TYPES })
+    expect(await client.issueLinkTypes()).toEqual([
+      { id: '10000', name: 'Blocks', inward: 'is blocked by', outward: 'blocks' },
+      { id: '10001', name: 'Cloners', inward: 'is cloned by', outward: 'clones' }
+    ])
+    expect(rovo.calls.at(-1)).toEqual({
+      name: 'executeRead',
+      args: { cloudId: CLOUD, name: 'listJiraIssueLinkTypes', inputs: {} }
+    })
+  })
+
+  it('probeJira proves a Jira site with a live call and reports the backend', async () => {
+    const { client, rovo } = mcpClient({})
+    expect(await client.probeJira()).toEqual({ reachable: true, via: 'Rovo MCP' })
+    expect(await client.probeJira()).toEqual({ reachable: true, via: 'Rovo MCP' })
+    // live every time — a cached cloud must not make the Health row green on its own
+    expect(
+      rovo.calls.filter((c) => c.name === 'getAccessibleAtlassianResources').length
+    ).toBeGreaterThanOrEqual(2)
+  })
+
+  it('resolveSiteUrl discovers through the connector and never throws', async () => {
+    const { client } = mcpClient({})
+    expect(await client.resolveSiteUrl('rovo')).toBe(SITE)
+    const broken = new AtlassianClient(
+      MCP_AUTH,
+      noFetch,
+      15000,
+      60000,
+      () => [],
+      async () => {
+        throw new Error('down')
+      }
+    )
+    expect(await broken.resolveSiteUrl('rovo')).toBeNull()
+  })
+
+  it('a site without Jira fails with the product message, not an auth one', async () => {
+    const { client } = mcpClient({
+      getAccessibleAtlassianResources: () => ({
+        resources: [{ cloudId: CLOUD, url: SITE, products: [{ id: 'confluence' }] }]
+      })
+    })
+    await expect(client.getIssue('NAV-7')).rejects.toMatchObject({ code: 'not-configured' })
+  })
+})

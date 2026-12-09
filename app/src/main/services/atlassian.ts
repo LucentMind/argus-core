@@ -23,6 +23,14 @@ import type {
 import { DEFAULT_CLONE_LINK_TYPES } from '../../shared/settings'
 import { adfToMarkdown } from './adf'
 import { AtlassianError } from './atlassianError'
+import {
+  readRovo,
+  pickResource,
+  type RovoCallResult,
+  type RovoResource,
+  type RovoSession,
+  type RovoSessionFactory
+} from './atlassianMcp'
 export { AtlassianError }
 
 export type AtlassianProduct = 'jira' | 'confluence'
@@ -248,6 +256,34 @@ export function cloneLinksOf(
   return out
 }
 
+interface RovoOps {
+  cloud: AtlassianCloud
+  /** Tool called as-is (no cloudId) — getAccessibleAtlassianResources. */
+  call<D>(tool: string, args: Record<string, unknown>): Promise<D>
+  /** Primary tool: cloudId added. */
+  tool<D>(tool: string, args: Record<string, unknown>): Promise<D>
+  /** Deferred read via executeRead. */
+  read<D>(name: string, inputs: Record<string, unknown>): Promise<D>
+  /** Deferred write via executeWrite. */
+  write<D>(name: string, inputs: Record<string, unknown>): Promise<D>
+}
+
+const noRovo: RovoSessionFactory = async () => {
+  throw new AtlassianError('not-configured', 'Rovo MCP is not available in this build.')
+}
+
+function rovoConnectError(err: unknown, instanceId: string): AtlassianError {
+  if (err instanceof AtlassianError) return err
+  const msg = (err as Error)?.message ?? String(err)
+  if (/\b401\b|unauthori[sz]ed/i.test(msg))
+    return new AtlassianError(
+      'auth',
+      "Atlassian rejected the connector's authorization — authorize it again in Settings → Connectors.",
+      instanceId
+    )
+  return new AtlassianError('network', `Couldn't reach the Atlassian connector: ${msg}`, instanceId)
+}
+
 export class AtlassianClient {
   private cloudId = new Map<string, AtlassianCloud>()
 
@@ -258,7 +294,9 @@ export class AtlassianClient {
     private downloadIdleMs = DOWNLOAD_IDLE_MS,
     /** Accepted clone link-type names, read per call so a settings change needs no restart —
      *  a snapshot taken at construction would pin the list to whatever was on disk at boot. */
-    private cloneLinkTypes: () => string[] = () => [...DEFAULT_CLONE_LINK_TYPES]
+    private cloneLinkTypes: () => string[] = () => [...DEFAULT_CLONE_LINK_TYPES],
+    /** One MCP session per public call on the Rovo v2 path (spec §3.3). */
+    private rovo: RovoSessionFactory = noRovo
   ) {}
 
   /** Maps a non-OK gateway response to the right AtlassianError code. */
@@ -391,6 +429,8 @@ export class AtlassianClient {
     if (cached) return cached.siteUrl
     try {
       const auth = this.creds()
+      if (auth.transport === 'mcp')
+        return await this.withRovo('jira', async (ops) => ops.cloud.siteUrl)
       if (!auth.oauth) return null
       let token = auth.oauth.accessToken()
       if (!token) {
@@ -423,6 +463,75 @@ export class AtlassianClient {
     this.cloudId.delete(instanceId)
   }
 
+  private isMcp(): boolean {
+    return this.creds().transport === 'mcp'
+  }
+
+  private async withRovo<T>(
+    product: AtlassianProduct,
+    fn: (ops: RovoOps) => Promise<T>
+  ): Promise<T> {
+    const auth = this.creds()
+    const id = auth.instanceId
+    if (!auth.oauth)
+      throw new AtlassianError(
+        'auth',
+        'Authorize the Atlassian connector in Settings → Connectors.',
+        id
+      )
+    let session: RovoSession
+    try {
+      session = await this.rovo(id)
+    } catch (err) {
+      throw rovoConnectError(err, id)
+    }
+    try {
+      const run = async <D>(
+        tool: string,
+        args: Record<string, unknown>,
+        label = tool
+      ): Promise<D> => {
+        let res: RovoCallResult
+        try {
+          res = await session.call(tool, args)
+        } catch (err) {
+          throw rovoConnectError(err, id)
+        }
+        return readRovo<D>(label, res, id)
+      }
+      const cloud = await this.resolveRovoCloud(id, product, run)
+      // Explicit type parameters: RovoOps' methods are generic, and a plain arrow is not made
+      // generic by contextual typing.
+      const ops: RovoOps = {
+        cloud,
+        call: <D>(tool: string, args: Record<string, unknown>) => run<D>(tool, args),
+        tool: <D>(tool: string, args: Record<string, unknown>) =>
+          run<D>(tool, { cloudId: cloud.cloudId, ...args }),
+        read: <D>(name: string, inputs: Record<string, unknown>) =>
+          run<D>('executeRead', { cloudId: cloud.cloudId, name, inputs }, name),
+        write: <D>(name: string, inputs: Record<string, unknown>) =>
+          run<D>('executeWrite', { cloudId: cloud.cloudId, name, inputs }, name)
+      }
+      return await fn(ops)
+    } finally {
+      await session.close().catch(() => {})
+    }
+  }
+
+  /** Same per-instance cache as REST discovery, so cachedSiteUrl/invalidateCloud keep meaning. */
+  private async resolveRovoCloud(
+    instanceId: string,
+    product: AtlassianProduct,
+    run: <D>(tool: string, args: Record<string, unknown>) => Promise<D>
+  ): Promise<AtlassianCloud> {
+    const cached = this.cloudId.get(instanceId)
+    if (cached) return cached
+    const data = await run<{ resources?: RovoResource[] }>('getAccessibleAtlassianResources', {})
+    const cloud = pickResource(data.resources ?? [], product, instanceId)
+    this.cloudId.set(instanceId, cloud)
+    return cloud
+  }
+
   private async parseJson<T>(res: Response): Promise<T> {
     try {
       return (await res.json()) as T
@@ -431,11 +540,12 @@ export class AtlassianClient {
     }
   }
 
-  async getIssue(key: string): Promise<JiraIssueData> {
-    const res = await this.request(
-      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${ISSUE_FIELDS}`
-    )
-    const raw = await this.parseJson<{ key?: string; fields?: Record<string, unknown> }>(res)
+  /** Field mapping shared by both backends: one mapping is what keeps their output identical. */
+  private issueDataFrom(
+    raw: { key?: unknown; fields?: Record<string, unknown> },
+    key: string,
+    descriptionMarkdown: string
+  ): JiraIssueData {
     const f = raw.fields ?? {}
     const attachments: JiraAttachmentInfo[] = (
       (f.attachment as Array<Record<string, unknown>>) ?? []
@@ -458,7 +568,28 @@ export class AtlassianClient {
       attachments,
       cloneLinks: cloneLinksOf(f, this.cloneLinkTypes())
     }
-    return { preview, descriptionMarkdown: adfToMarkdown(f.description), raw }
+    return { preview, descriptionMarkdown, raw }
+  }
+
+  async getIssue(key: string): Promise<JiraIssueData> {
+    if (this.isMcp()) {
+      // view 'full' + markdown only: the default/compact views and an explicit `fields` list
+      // silently drop issuelinks/reporter/created, and 'evidence' drops attachment (spike).
+      const data = await this.withRovo('jira', (ops) =>
+        ops.tool<{ key?: string; fields?: Record<string, unknown> }>('getJiraIssue', {
+          issueIdOrKey: key,
+          view: 'full',
+          responseContentFormat: 'markdown'
+        })
+      )
+      const d = data.fields?.description
+      return this.issueDataFrom(data, key, typeof d === 'string' ? d : '')
+    }
+    const res = await this.request(
+      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${ISSUE_FIELDS}`
+    )
+    const raw = await this.parseJson<{ key?: string; fields?: Record<string, unknown> }>(res)
+    return this.issueDataFrom(raw, key, adfToMarkdown(raw.fields?.description))
   }
 
   /**
@@ -525,18 +656,25 @@ export class AtlassianClient {
    * rather than failing the call — the name is the only field the caller stores.
    */
   async issueLinkTypes(): Promise<JiraLinkType[]> {
+    type RawType = { id?: unknown; name?: unknown; inward?: unknown; outward?: unknown }
+    const toLinkTypes = (list: RawType[] | undefined): JiraLinkType[] =>
+      (list ?? [])
+        .filter((t): t is { id?: unknown; name: string } & typeof t => typeof t.name === 'string')
+        .map((t) => ({
+          id: String(t.id ?? t.name),
+          name: t.name,
+          ...(typeof t.inward === 'string' ? { inward: t.inward } : {}),
+          ...(typeof t.outward === 'string' ? { outward: t.outward } : {})
+        }))
+    if (this.isMcp()) {
+      const data = await this.withRovo('jira', (ops) =>
+        ops.read<{ issueLinkTypes?: RawType[] }>('listJiraIssueLinkTypes', {})
+      )
+      return toLinkTypes(data.issueLinkTypes)
+    }
     const res = await this.request('/rest/api/3/issueLinkType')
-    const body = await this.parseJson<{
-      issueLinkTypes?: Array<{ id?: unknown; name?: unknown; inward?: unknown; outward?: unknown }>
-    }>(res)
-    return (body.issueLinkTypes ?? [])
-      .filter((t): t is { id?: unknown; name: string } & typeof t => typeof t.name === 'string')
-      .map((t) => ({
-        id: String(t.id ?? t.name),
-        name: t.name,
-        ...(typeof t.inward === 'string' ? { inward: t.inward } : {}),
-        ...(typeof t.outward === 'string' ? { outward: t.outward } : {})
-      }))
+    const body = await this.parseJson<{ issueLinkTypes?: RawType[] }>(res)
+    return toLinkTypes(body.issueLinkTypes)
   }
 
   /** All comments on an issue, oldest first; paginated so long threads are never truncated. */
@@ -631,10 +769,21 @@ export class AtlassianClient {
     return { id: String(a.id ?? ''), filename: String(a.filename ?? filename) }
   }
 
-  /** Cheap reachability probe for the Health page — covered by read:jira-work. */
-  async probeJira(): Promise<{ reachable: true }> {
+  /** Cheap reachability probe for the Health page. On MCP it always makes a live call (a cached
+   *  cloud alone would turn the row green without touching Atlassian). */
+  async probeJira(): Promise<{ reachable: true; via: 'REST' | 'Rovo MCP' }> {
+    if (this.isMcp()) {
+      await this.withRovo('jira', async (ops) => {
+        const data = await ops.call<{ resources?: RovoResource[] }>(
+          'getAccessibleAtlassianResources',
+          {}
+        )
+        pickResource(data.resources ?? [], 'jira', this.creds().instanceId)
+      })
+      return { reachable: true, via: 'Rovo MCP' }
+    }
     await this.request('/rest/api/3/project/search?maxResults=1')
-    return { reachable: true }
+    return { reachable: true, via: 'REST' }
   }
 
   // — Confluence v2 (over the same OAuth gateway/request() as Jira) —
