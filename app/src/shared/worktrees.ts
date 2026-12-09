@@ -16,7 +16,8 @@ export type WorktreeRisk = Exclude<WorktreeState, 'clean'>
  *    removal took away a checkout that was not clean, and says what went with it.
  *  - `kept`: not clean and not forced. `state` says what it holds.
  *  - `busy`: the owning case has work in flight; nothing was inspected.
- *  - `skipped`: the caller's precondition no longer held inside the repo lock.
+ *  - `skipped`: the caller's precondition no longer held inside the repo lock, or the
+ *    directory is not a direct child of the worktrees folder. Nothing was touched.
  *  - `failed`: the rename was refused (something holds the tree). The tree is intact.
  *  - `absent`: there was no such directory.
  */
@@ -95,7 +96,7 @@ export function describeWorktreeState(state: WorktreeState | WorktreeKeptState):
     case 'local-commits':
       return 'has commits that no branch keeps'
     case 'unknown':
-      return 'could not be checked (its repository was not found)'
+      return 'could not be checked, so it may hold work that exists nowhere else'
     case 'busy':
       return 'is in use by work in progress'
     case 'failed':
