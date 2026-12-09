@@ -496,3 +496,128 @@ describe('postRcaReport', () => {
     expect(jobRow(jobId).post_results).toContain('"ok":true')
   })
 })
+
+describe('postRcaReport on Rovo v2', () => {
+  type Call = { name: string; args: Record<string, unknown> }
+  function v2Deps(
+    calls: Call[],
+    overrides: Partial<Record<string, (a: Record<string, unknown>) => unknown>> = {},
+    opts: FakeDepsOpts = {}
+  ): PostRcaDeps {
+    const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
+      'executeRead:getConfluenceSpace': () => ({ id: '2001', key: 'ENG' }),
+      createConfluenceContent: () => ({
+        ok: true,
+        content: {
+          id: '4001',
+          baseUrl: 'https://example.atlassian.net/wiki',
+          webUrl: '/spaces/ENG/pages/4001/RCA'
+        }
+      }),
+      addOrEditJiraIssueComment: () => ({ commentId: '20001' }),
+      ...overrides
+    }
+    return {
+      ...fakeDeps(opts),
+      callTool: async () => {
+        throw new Error('v1 callTool must not be used on v2')
+      },
+      transport: () => 'mcp',
+      rovoTool: async (_id, name, args) => {
+        calls.push({ name, args })
+        const key = name.startsWith('execute') ? `${name}:${String(args.name)}` : name
+        const out = handlers[key]!(args)
+        if (out instanceof Error) throw out
+        return out
+      }
+    }
+  }
+
+  it('confluence-page mode: resolves the space id, creates the page, comments with the page link', async () => {
+    createCase(db, home, { slug: 'case-v2', title: 'Case V2', jiraKey: 'PROJ-9' })
+    writeArtifacts('case-v2', '# exec', '# tech')
+    insertJob('case-v2')
+    const calls: Call[] = []
+    const res = await postRcaReport(
+      v2Deps(calls, {}, { techDestination: 'confluence-page', confluenceSpaceKey: 'ENG' }),
+      'case-v2'
+    )
+    expect(calls.map((c) => c.name)).toEqual([
+      'executeRead',
+      'createConfluenceContent',
+      'addOrEditJiraIssueComment'
+    ])
+    expect(calls[0].args).toEqual({
+      cloudId: 'https://example.atlassian.net',
+      name: 'getConfluenceSpace',
+      inputs: { spaceIdOrKey: 'ENG' }
+    })
+    expect(calls[1].args).toEqual({
+      cloudId: 'https://example.atlassian.net',
+      parent: { spaceId: '2001' },
+      contentType: 'page',
+      title: 'RCA — Case V2 (PROJ-9)',
+      body: { format: 'markdown', value: '# tech' }
+    })
+    expect(calls[2].args).toMatchObject({
+      cloudId: 'https://example.atlassian.net',
+      issueIdOrKey: 'PROJ-9',
+      contentFormat: 'markdown'
+    })
+    expect(String(calls[2].args.commentBody)).toContain(
+      'https://example.atlassian.net/wiki/spaces/ENG/pages/4001/RCA'
+    )
+    expect(res.confluencePage).toMatchObject({
+      ok: true,
+      url: 'https://example.atlassian.net/wiki/spaces/ENG/pages/4001/RCA'
+    })
+    expect(res.comment!.ok).toBe(true)
+  })
+
+  it('attachment mode uploads through deps.uploadAttachment and comments via addOrEditJiraIssueComment', async () => {
+    createCase(db, home, { slug: 'case-v2a', title: 'A', jiraKey: 'PROJ-10' })
+    writeArtifacts('case-v2a')
+    insertJob('case-v2a')
+    const calls: Call[] = []
+    const res = await postRcaReport(
+      v2Deps(calls, {}, { techDestination: 'attachment' }),
+      'case-v2a'
+    )
+    expect(res.attachment).toMatchObject({ ok: true, id: 'att-1' })
+    expect(calls.map((c) => c.name)).toEqual(['addOrEditJiraIssueComment'])
+  })
+
+  it('a failed comment is recorded as ok:false, and a re-post skips the page already made', async () => {
+    createCase(db, home, { slug: 'case-v2b', title: 'B', jiraKey: 'PROJ-11' })
+    writeArtifacts('case-v2b')
+    const jobId = insertJob('case-v2b')
+    const calls: Call[] = []
+    const failing = v2Deps(
+      calls,
+      {
+        addOrEditJiraIssueComment: () =>
+          new Error('addOrEditJiraIssueComment: Issue does not exist')
+      },
+      { techDestination: 'confluence-page', confluenceSpaceKey: 'ENG' }
+    )
+    const first = await postRcaReport(failing, 'case-v2b')
+    expect(first.comment).toMatchObject({ ok: false })
+    expect(first.confluencePage!.ok).toBe(true)
+    calls.length = 0
+    await postRcaReport(
+      v2Deps(calls, {}, { techDestination: 'confluence-page', confluenceSpaceKey: 'ENG' }),
+      'case-v2b'
+    )
+    expect(calls.map((c) => c.name)).toEqual(['addOrEditJiraIssueComment'])
+    expect(JSON.parse(jobRow(jobId).post_results!).comment.ok).toBe(true)
+  })
+
+  it('throws a configuration error when v2 is selected but no rovoTool is wired', async () => {
+    createCase(db, home, { slug: 'case-v2c', title: 'C', jiraKey: 'PROJ-12' })
+    writeArtifacts('case-v2c')
+    insertJob('case-v2c')
+    await expect(
+      postRcaReport({ ...fakeDeps(), transport: () => 'mcp' }, 'case-v2c')
+    ).rejects.toThrow('Rovo v2 posting is not configured.')
+  })
+})

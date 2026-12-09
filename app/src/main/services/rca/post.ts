@@ -26,6 +26,11 @@ export interface PostRcaDeps {
   siteUrl: () => Promise<string | null>
   /** Both providers; used to route a GitHub-bound case away from the Rovo path. */
   providers?: TicketProviderRegistry
+  /** Which Atlassian backend the Rovo connector uses (resolveAtlassianCreds().transport).
+   *  Absent → 'rest' (v1 tool names via callTool). */
+  transport?: () => 'rest' | 'mcp'
+  /** v2 tool call returning `data`; in-band and protocol errors throw (rovoToolCaller). */
+  rovoTool?: (instanceId: string, name: string, args: Record<string, unknown>) => Promise<unknown>
 }
 
 interface JobRow {
@@ -108,6 +113,8 @@ export async function postRcaReport(deps: PostRcaDeps, slug: string): Promise<Po
   const results: PostResults = job.post_results ? (JSON.parse(job.post_results) as PostResults) : {}
   const cfg = deps.settings().rca
   const rovo = deps.resolveRovoInstanceId()
+  const v2 = (deps.transport?.() ?? 'rest') === 'mcp'
+  if (v2 && !deps.rovoTool) throw new Error('Rovo v2 posting is not configured.')
 
   // Both Rovo tool calls need a cloudId; without a resolvable site there is nothing postable —
   // fail loudly up front rather than silently passing `undefined` into a required tool argument.
@@ -141,17 +148,40 @@ export async function postRcaReport(deps: PostRcaDeps, slug: string): Promise<Po
       techNote = confluenceNote(results.confluencePage.url, title)
     } else {
       try {
-        const raw = await deps.callTool(rovo, 'createConfluencePage', {
-          cloudId,
-          // settings.rca.confluenceSpaceKey holds a space *key* (e.g. "ENG"), not a numeric
-          // id — the tool's `spaceId` argument accepts and auto-resolves a key, so no lookup
-          // is needed.
-          spaceId: cfg.confluenceSpaceKey,
-          title,
-          body: techMd,
-          contentFormat: 'markdown'
-        })
-        const url = extractFirstUrl(raw)
+        let url: string | null
+        if (v2) {
+          // v2 needs the numeric space id: a key is rejected ("Expected type is Long", spec §8.3).
+          const space = (await deps.rovoTool!(rovo, 'executeRead', {
+            cloudId,
+            name: 'getConfluenceSpace',
+            inputs: { spaceIdOrKey: cfg.confluenceSpaceKey }
+          })) as { id?: unknown }
+          const created = (await deps.rovoTool!(rovo, 'createConfluenceContent', {
+            cloudId,
+            parent: { spaceId: String(space.id ?? '') },
+            contentType: 'page',
+            title,
+            body: { format: 'markdown', value: techMd }
+          })) as { content?: { baseUrl?: unknown; webUrl?: unknown } }
+          const web = created.content?.webUrl
+          url =
+            typeof web !== 'string' || !web
+              ? null
+              : /^https?:\/\//.test(web)
+                ? web
+                : `${typeof created.content?.baseUrl === 'string' ? created.content.baseUrl : ''}${web}`
+        } else {
+          const raw = await deps.callTool(rovo, 'createConfluencePage', {
+            cloudId,
+            // settings.rca.confluenceSpaceKey holds a space *key* (e.g. "ENG"), not a numeric
+            // id — the v1 tool's `spaceId` argument accepts and auto-resolves a key.
+            spaceId: cfg.confluenceSpaceKey,
+            title,
+            body: techMd,
+            contentFormat: 'markdown'
+          })
+          url = extractFirstUrl(raw)
+        }
         results.confluencePage = { ok: true, url: url ?? undefined, at: nowIso() }
         techNote = confluenceNote(url ?? undefined, title)
       } catch (err) {
@@ -162,14 +192,16 @@ export async function postRcaReport(deps: PostRcaDeps, slug: string): Promise<Po
 
   if (!results.comment?.ok) {
     try {
-      await deps.callTool(rovo, 'addCommentToJiraIssue', {
+      const commentArgs = {
         cloudId,
         issueIdOrKey: kase.jiraKey,
         // Watermark LAST, after techNote, so the disclosure is the comment's footer. Read via
         // a fresh settings() access: the local `cfg` above is bound to `.rca`, not the root.
         commentBody: applyWatermark(execMd + techNote, deps.settings().watermark.jira),
         contentFormat: 'markdown'
-      })
+      }
+      if (v2) await deps.rovoTool!(rovo, 'addOrEditJiraIssueComment', commentArgs)
+      else await deps.callTool(rovo, 'addCommentToJiraIssue', commentArgs)
       results.comment = { ok: true, at: nowIso() }
     } catch (err) {
       results.comment = { ok: false, error: (err as Error).message, at: nowIso() }

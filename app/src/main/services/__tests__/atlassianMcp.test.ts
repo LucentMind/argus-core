@@ -5,8 +5,10 @@ import {
   cursorFromNext,
   assertMediaUrl,
   scrubUrl,
-  parseMediaUploadCommand
+  parseMediaUploadCommand,
+  rovoToolCaller
 } from '../atlassianMcp'
+import { fakeRovo, protocolError as fixtureProtocolError } from './fixtures/rovoV2'
 import { AtlassianError } from '../atlassianError'
 
 const ok = (data: unknown): { text: string; isError: boolean } => ({
@@ -216,5 +218,22 @@ describe('parseMediaUploadCommand', () => {
       parseMediaUploadCommand(`${CAPTURED} 'https://api.media.atlassian.com/file/binary?x=2'`)
     ).toBeNull()
     expect(parseMediaUploadCommand('something else entirely')).toBeNull()
+  })
+})
+
+describe('rovoToolCaller', () => {
+  it('returns data, labels deferred errors by the inner name, and always closes', async () => {
+    const rovo = fakeRovo({
+      addOrEditJiraIssueComment: () => ({ commentId: '1' }),
+      'executeRead:getConfluenceSpace': () => fixtureProtocolError(404, 'Space not found')
+    })
+    const call = rovoToolCaller(rovo.factory)
+    expect(await call('rovo', 'addOrEditJiraIssueComment', { cloudId: 'c' })).toEqual({
+      commentId: '1'
+    })
+    await expect(
+      call('rovo', 'executeRead', { cloudId: 'c', name: 'getConfluenceSpace', inputs: {} })
+    ).rejects.toMatchObject({ code: 'not-found', message: 'getConfluenceSpace: Space not found' })
+    expect(rovo.stats()).toEqual({ opened: 2, closed: 2 })
   })
 })
