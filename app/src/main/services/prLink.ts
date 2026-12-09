@@ -1,13 +1,31 @@
+import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parsePrRef, remoteToOwnerRepo, type PrBinding, type PrRef } from '../../shared/pr'
+import type { PrUnlinkResult, WorktreeRemoveOutcome } from '../../shared/worktrees'
 import { assertSlug } from './caseFiles'
 import { listStoredWorkspaces } from './workspaces'
-import { addBinding, materializePrBindings, type PrMaterializer } from './prBindings'
+import {
+  addBinding,
+  getBinding,
+  listBindings,
+  materializePrBindings,
+  removeBinding,
+  type PrMaterializer
+} from './prBindings'
+import { casePrWorktreeDir } from './prWorktree'
+import { findWorktree, type WorktreeEntry } from './worktreeLifecycle'
 
 export interface LinkPrForCaseDeps {
   db: DatabaseSync
   argusHome: string
   materialize: PrMaterializer
+  /**
+   * Asks one checkout to leave, without force, and ONLY if no row owns it any more (`skipped`
+   * otherwise). Absent means checkouts are never touched, which is what every test that is not
+   * about them wants. Production binds it to `releaseWorktrees` with `ifUnowned` and the
+   * case's busy check (main/index.ts).
+   */
+  release?: (entry: WorktreeEntry) => Promise<WorktreeRemoveOutcome>
   /** Repo chips read worktree state and need telling that a PR was just (re)checked out. */
   broadcast: (caseSlug: string) => void
 }
@@ -77,13 +95,17 @@ export async function linkPrForCase(
       const or = w.remote ? remoteToOwnerRepo(w.remote) : null
       return or?.owner === ref.owner && or?.repo === ref.repo
     })?.path ?? null
+  // `addBinding` REPLACES the case's one binding. Whatever PR was bound a moment ago loses its
+  // row here, so its checkout has to be found now, while a row still says the case owns it.
+  const superseded = prCheckout(deps, caseSlug, getBinding(deps.db, caseSlug))
   const binding = addBinding(deps.db, caseSlug, {
     ...ref,
     repoPath,
     source: manual ? 'manual' : 'search'
   })
   deps.broadcast(caseSlug)
-  const materialized = materializePrBindings(deps.db, deps.argusHome, caseSlug, deps.materialize)
+  const materialized = releaseIfUnowned(deps, superseded)
+    .then(() => materializePrBindings(deps.db, deps.argusHome, caseSlug, deps.materialize))
     .catch((err) => {
       console.warn(`[pr] materialize after link for ${caseSlug} failed: ${(err as Error).message}`)
     })
@@ -91,4 +113,59 @@ export async function linkPrForCase(
       deps.broadcast(caseSlug)
     })
   return { binding, materialized }
+}
+
+/** The on-disk checkout this binding has, or null. Call it BEFORE the binding's row goes: the
+ *  entry's owners are where the removal later learns which repository to lock. */
+function prCheckout(
+  deps: Pick<LinkPrForCaseDeps, 'db' | 'argusHome'>,
+  caseSlug: string,
+  binding: PrBinding | null
+): WorktreeEntry | null {
+  if (!binding?.repoPath) return null
+  const dir = casePrWorktreeDir(deps.argusHome, caseSlug, binding.repoPath, binding.number)
+  return findWorktree(deps.db, deps.argusHome, path.basename(dir))
+}
+
+/**
+ * Ask a checkout whose binding just changed to leave. Never throws.
+ *
+ * `deps.release` only acts once NO row owns the name any more, and reports `skipped`
+ * otherwise. That is what makes this safe after any binding change: relinking the same PR
+ * leaves the name owned, and so does a name another case also maps to. Both come back null
+ * here, "nothing of ours to act on".
+ */
+async function releaseIfUnowned(
+  deps: Pick<LinkPrForCaseDeps, 'release'>,
+  entry: WorktreeEntry | null
+): Promise<{ name: string; outcome: WorktreeRemoveOutcome } | null> {
+  if (!entry || !deps.release) return null
+  try {
+    const outcome = await deps.release(entry)
+    if (outcome.result === 'skipped' || outcome.result === 'absent') return null
+    return { name: entry.name, outcome }
+  } catch (err) {
+    return { name: entry.name, outcome: { result: 'failed', error: (err as Error).message } }
+  }
+}
+
+/**
+ * The body of the `pr:unlink` IPC handler. The binding goes first and unconditionally: unlinking
+ * never waits on, or fails because of, a checkout. The checkout is then asked to leave WITHOUT
+ * force. A clean one goes. One holding work stays as an orphan, and the outcome returned here
+ * is how the PR section learns to say so.
+ */
+export async function unlinkPrForCase(
+  deps: Pick<LinkPrForCaseDeps, 'db' | 'argusHome' | 'release' | 'broadcast'>,
+  caseSlug: string,
+  bindingId: number
+): Promise<PrUnlinkResult> {
+  assertSlug(caseSlug)
+  const binding = listBindings(deps.db, caseSlug).find((b) => b.id === bindingId) ?? null
+  if (!binding) return { removed: false, checkout: null }
+  const entry = prCheckout(deps, caseSlug, binding)
+  removeBinding(deps.db, caseSlug, bindingId)
+  const checkout = await releaseIfUnowned(deps, entry)
+  deps.broadcast(caseSlug)
+  return { removed: true, checkout }
 }

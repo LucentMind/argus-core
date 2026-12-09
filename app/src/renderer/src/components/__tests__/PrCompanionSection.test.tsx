@@ -80,9 +80,10 @@ beforeEach(() => {
       onStatusChanged: () => () => {},
       list: vi.fn(async () => [BINDING]),
       link: vi.fn(async () => undefined),
-      unlink: vi.fn(async () => undefined),
+      unlink: vi.fn(async () => ({ removed: true, checkout: null })),
       search: vi.fn(async () => ({ candidates: [], error: null, searchedRepos: [] }))
     },
+    worktrees: { remove: vi.fn(async () => ({ result: 'removed', discarded: 'dirty' })) },
     openExternal: vi.fn(async () => undefined)
   }
 })
@@ -925,5 +926,63 @@ describe('PrCompanionSection material', () => {
       expect(root?.classList.contains(dynamic ? 'glass-panel' : 'surface-card')).toBe(true)
       unmount()
     }
+  })
+})
+
+describe('PrCompanionSection: a checkout that outlived its unlink', () => {
+  const keptAs = (outcome: unknown): void => {
+    ;(window.argus.pr as unknown as { unlink: unknown }).unlink = vi.fn(async () => ({
+      removed: true,
+      checkout: { name: 'widget-c1-pr42', outcome }
+    }))
+  }
+  const removeMock = (): ReturnType<typeof vi.fn> =>
+    (window.argus as unknown as { worktrees: { remove: ReturnType<typeof vi.fn> } }).worktrees
+      .remove
+
+  it('says nothing when the checkout left with the binding', async () => {
+    keptAs({ result: 'removed' })
+    render(<PrCompanionSection slug="c1" mode="review" onAnalyze={() => {}} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Unlink pull request' }))
+    expect(await screen.findByText(/no pull request bound/i)).toBeInTheDocument()
+    expect(screen.queryByText(/was kept/)).not.toBeInTheDocument()
+  })
+
+  it('says the checkout was kept and why, and Remove checkout forces it after a confirm', async () => {
+    keptAs({ result: 'kept', state: 'dirty' })
+    render(<PrCompanionSection slug="c1" mode="review" onAnalyze={() => {}} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Unlink pull request' }))
+
+    const line = await screen.findByRole('status')
+    expect(line).toHaveTextContent('widget-c1-pr42')
+    expect(line).toHaveTextContent('has uncommitted changes')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove checkout' }))
+
+    expect(confirm).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(removeMock()).toHaveBeenCalledWith('widget-c1-pr42', { force: true })
+    )
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+  })
+
+  it('does not remove anything when the confirm is declined', async () => {
+    keptAs({ result: 'kept', state: 'local-commits' })
+    vi.mocked(confirm).mockResolvedValue(false)
+    render(<PrCompanionSection slug="c1" mode="review" onAnalyze={() => {}} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Unlink pull request' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove checkout' }))
+
+    expect(removeMock()).not.toHaveBeenCalled()
+    expect(screen.getByRole('status')).toHaveTextContent('has commits that no branch keeps')
+  })
+
+  it('offers no Remove checkout while the case is working', async () => {
+    keptAs({ result: 'busy' })
+    render(<PrCompanionSection slug="c1" mode="review" onAnalyze={() => {}} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Unlink pull request' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('next launch')
+    expect(screen.queryByRole('button', { name: 'Remove checkout' })).not.toBeInTheDocument()
   })
 })

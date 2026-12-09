@@ -3,6 +3,11 @@ import { ChevronRight, GitPullRequest, RefreshCw, Search, Stethoscope, Unlink } 
 import type { CheckBucket, PrCheck, PrStatus } from '../../../shared/prStatus'
 import type { PrBinding, PrSearchResult } from '../../../shared/pr'
 import { parsePrRef } from '../../../shared/pr'
+import {
+  describeWorktreeState,
+  keptStateOf,
+  type WorktreeKeptState
+} from '../../../shared/worktrees'
 import { prStatusStore, usePrStatuses } from '../lib/prStatusStore'
 import { confirm } from '../lib/confirmStore'
 import { usePendingDisplay } from '../lib/usePendingDisplay'
@@ -302,11 +307,38 @@ export function PrCompanionSection({
    *  indicators with a gap between them is what made this section confusing. */
   const [linkingRef, setLinkingRef] = useState<string | null>(null)
 
+  /** A checkout that outlived its unlink, with the case it was unlinked from: the section is
+   *  reused across cases, and this line must not follow the user to another one. */
+  const [keptCheckout, setKeptCheckout] = useState<{
+    slug: string
+    name: string
+    state: WorktreeKeptState
+  } | null>(null)
+
   async function unlink(): Promise<void> {
     if (!binding) return
-    await window.argus.pr.unlink(slug, binding.id)
+    const res = await window.argus.pr.unlink(slug, binding.id)
     setBinding(null)
     prStatusStore.forget(slug)
+    // The unlink itself never waits on the checkout. A checkout that holds work is KEPT by the
+    // main process, and this is the only moment anything can say so next to the PR it was for.
+    const state = res.checkout ? keptStateOf(res.checkout.outcome) : null
+    setKeptCheckout(res.checkout && state ? { slug, name: res.checkout.name, state } : null)
+  }
+
+  async function removeKeptCheckout(): Promise<void> {
+    if (!keptCheckout) return
+    const { name, state } = keptCheckout
+    const ok = await confirm({
+      title: 'Remove checkout?',
+      message: `${name} ${describeWorktreeState(state)}. Removing the checkout discards that.`,
+      confirmLabel: 'Remove checkout',
+      danger: true
+    })
+    if (!ok) return
+    const outcome = await window.argus.worktrees.remove(name, { force: true })
+    const still = keptStateOf(outcome)
+    setKeptCheckout(still ? { slug, name, state: still } : null)
   }
 
   async function linkPr(input: string): Promise<void> {
@@ -492,6 +524,27 @@ export function PrCompanionSection({
           />
           {prError && <div className="mt-0.5 text-[11px] text-danger">{prError}</div>}
         </form>
+      )}
+
+      {keptCheckout && keptCheckout.slug === slug && (
+        <div role="status" className="flex items-start gap-1.5 text-[11px] text-mute">
+          <span className="min-w-0 flex-1">
+            The checkout <span className="font-mono">{keptCheckout.name}</span> was kept: it{' '}
+            {describeWorktreeState(keptCheckout.state)}.
+            {keptCheckout.state === 'busy' && ' It is removed at the next launch if it is clean.'}
+          </span>
+          {/* No action while the case is working: even a confirmed discard would pull the tree
+              out from under the agent. */}
+          {keptCheckout.state !== 'busy' && (
+            <button
+              type="button"
+              className="shrink-0 underline underline-offset-2 hover:text-danger"
+              onClick={() => void removeKeptCheckout()}
+            >
+              Remove checkout
+            </button>
+          )}
+        </div>
       )}
 
       {/* Not gated on `!status` any more. Replacing an already-bound PR kept the old subject line

@@ -113,6 +113,16 @@ describe('the triggers', () => {
     expect(body.indexOf('demoteIfModeUnavailable')).toBeGreaterThan(refuse)
     expect(body.indexOf('broadcast(IPC.workspacesChanged')).toBeGreaterThan(refuse)
   })
+
+  it('pr:unlink and pr:link both release through the unowned-only, busy-aware seam', () => {
+    for (const ch of ['IPC.prUnlink', 'IPC.prLink']) {
+      expect(handlerBody(ch)).toContain('release: releaseUnowned(caseSlug)')
+    }
+    expect(handlerBody('IPC.prUnlink')).toContain('unlinkPrForCase(')
+    const seam = indexSrc.slice(indexSrc.indexOf('const releaseUnowned ='))
+    expect(seam.slice(0, 400)).toContain('ifUnowned: true')
+    expect(seam.slice(0, 400)).toContain('isBusy: () => caseIsBusy(caseSlug)')
+  })
 })
 
 describe('the preload bridge', () => {
