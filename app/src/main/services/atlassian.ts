@@ -612,6 +612,29 @@ export class AtlassianClient {
     jql: string,
     opts: { maxResults?: number; pageToken?: string }
   ): Promise<JiraSearchPage> {
+    if (this.isMcp()) {
+      const body = await this.withRovo('jira', (ops) =>
+        ops.tool<{
+          issues?: Array<{ key: string; fields?: { created?: string; updated?: string } }>
+          nextPageToken?: string
+          isLast?: boolean
+        }>('searchJiraIssuesUsingJql', {
+          jql,
+          maxResults: opts.maxResults ?? 50,
+          fields: ['created', 'updated'],
+          ...(opts.pageToken ? { nextPageToken: opts.pageToken } : {})
+        })
+      )
+      return {
+        issues: (body.issues ?? []).map((i) => ({
+          key: i.key,
+          // Same empty-cursor contract as the REST branch below — read its comment.
+          created: i.fields?.created ?? '',
+          updated: i.fields?.updated ?? ''
+        })),
+        nextPageToken: body.isLast === true ? null : (body.nextPageToken ?? null)
+      }
+    }
     const params = new URLSearchParams({
       fields: 'created,updated',
       maxResults: String(opts.maxResults ?? 50)
@@ -679,6 +702,40 @@ export class AtlassianClient {
 
   /** All comments on an issue, oldest first; paginated so long threads are never truncated. */
   async getComments(key: string): Promise<JiraCommentInfo[]> {
+    if (this.isMcp()) {
+      return this.withRovo('jira', async (ops) => {
+        const out: JiraCommentInfo[] = []
+        for (let startAt = 0; ;) {
+          const page = await ops.tool<{
+            comments?: Array<Record<string, unknown>>
+            isLast?: boolean
+            total?: number
+          }>('listJiraIssueComments', {
+            issueIdOrKey: key,
+            orderBy: 'created',
+            startAt,
+            maxResults: 50,
+            responseContentFormat: 'markdown',
+            view: 'full'
+          })
+          const list = page.comments ?? []
+          for (const c of list) {
+            const created = String(c.created ?? '')
+            out.push({
+              id: String(c.id ?? ''),
+              author: (c.author as { displayName?: string } | undefined)?.displayName ?? null,
+              created,
+              // Present only on an edited comment (spec §8.1); created == "not edited" downstream.
+              updated: typeof c.updated === 'string' ? c.updated : created,
+              bodyMarkdown: typeof c.body === 'string' ? c.body : ''
+            })
+          }
+          startAt += list.length
+          if (list.length === 0 || page.isLast === true) return out
+          if (page.isLast === undefined && startAt >= Number(page.total ?? 0)) return out
+        }
+      })
+    }
     const out: JiraCommentInfo[] = []
     for (let startAt = 0; ;) {
       const res = await this.request(
