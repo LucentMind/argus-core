@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { AtlassianClient, AtlassianError } from '../atlassian'
 import {
@@ -307,5 +310,118 @@ describe('AtlassianClient over Rovo MCP: comments and search', () => {
     expect((await client.searchIssues('x', {})).issues).toEqual([
       { key: 'NAV-3', created: '', updated: '' }
     ])
+  })
+})
+
+describe('AtlassianClient over Rovo MCP: downloadAttachment', () => {
+  const SIGNED =
+    'https://api.media.atlassian.com/file/f-1/binary?token=SECRET-TOKEN&client=c&name=a.zip'
+  const mint = (url: string): Record<string, (a: Record<string, unknown>) => unknown> => ({
+    'executeRead:downloadJiraIssueAttachment': (a: Record<string, unknown>) => ({
+      attachmentId: a.attachmentId,
+      downloadUrl: url
+    })
+  })
+  const tmpFile = (): string =>
+    path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'argus-dl-')), 'out.bin')
+
+  function clientWithFetch(
+    fetchImpl: typeof fetch,
+    url = SIGNED,
+    idleMs = 60000
+  ): { rovo: ReturnType<typeof fakeRovo>; client: AtlassianClient } {
+    const rovo = fakeRovo({ ...base, ...mint(url) })
+    return {
+      rovo,
+      client: new AtlassianClient(MCP_AUTH, fetchImpl, 15000, idleMs, () => [], rovo.factory)
+    }
+  }
+
+  it('mints a link, fetches it with no Authorization header, writes the bytes', async () => {
+    const seen: RequestInit[] = []
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      expect(url).toBe(SIGNED)
+      seen.push(init)
+      return new Response(new Uint8Array([1, 2, 3]))
+    }) as unknown as typeof fetch
+    const { client, rovo } = clientWithFetch(fetchImpl)
+    const dest = tmpFile()
+    await client.downloadAttachment('10001', dest)
+    expect([...fs.readFileSync(dest)]).toEqual([1, 2, 3])
+    expect(seen[0].headers).toBeUndefined()
+    expect(rovo.calls.at(-1)).toEqual({
+      name: 'executeRead',
+      args: {
+        cloudId: CLOUD,
+        name: 'downloadJiraIssueAttachment',
+        inputs: { attachmentId: '10001' }
+      }
+    })
+  })
+
+  it('refuses a link on another host before fetching anything', async () => {
+    let fetched = false
+    const fetchImpl = (async () => {
+      fetched = true
+      return new Response('x')
+    }) as unknown as typeof fetch
+    const { client } = clientWithFetch(fetchImpl, 'https://evil.example/f?token=SECRET-TOKEN')
+    const dest = tmpFile()
+    const err = await client.downloadAttachment('10001', dest).catch((e: AtlassianError) => e)
+    expect(err).toMatchObject({ code: 'http' })
+    expect((err as Error).message).not.toContain('SECRET-TOKEN')
+    expect(fetched).toBe(false)
+    expect(fs.existsSync(dest)).toBe(false)
+  })
+
+  it('maps a refused link to auth and keeps the token out of the message', async () => {
+    const fetchImpl = (async () => new Response('no', { status: 403 })) as unknown as typeof fetch
+    const err = await clientWithFetch(fetchImpl)
+      .client.downloadAttachment('10001', tmpFile())
+      .catch((e: AtlassianError) => e)
+    expect(err).toMatchObject({
+      code: 'auth',
+      message: 'The attachment download link was refused — try again.'
+    })
+  })
+
+  it('scrubs the signed URL out of a network failure', async () => {
+    const fetchImpl = (async () => {
+      throw new Error(`connect ECONNRESET ${SIGNED}`)
+    }) as unknown as typeof fetch
+    const err = await clientWithFetch(fetchImpl)
+      .client.downloadAttachment('10001', tmpFile())
+      .catch((e: AtlassianError) => e)
+    expect(err).toMatchObject({ code: 'network' })
+    expect((err as Error).message).not.toContain('SECRET-TOKEN')
+  })
+
+  it('aborts an idle stall and leaves no partial file', { timeout: 3000 }, async () => {
+    const fetchImpl = (async (_u: string, init: RequestInit) =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new Uint8Array([1]))
+            init.signal?.addEventListener('abort', () => c.error(new Error('aborted')))
+          }
+        })
+      )) as unknown as typeof fetch
+    const dest = tmpFile()
+    await expect(
+      clientWithFetch(fetchImpl, SIGNED, 50).client.downloadAttachment('10001', dest)
+    ).rejects.toMatchObject({ code: 'network' })
+    expect(fs.existsSync(dest)).toBe(false)
+  })
+
+  it('a missing attachment is not-found and writes nothing', async () => {
+    const rovo = fakeRovo({
+      ...base,
+      'executeRead:downloadJiraIssueAttachment': () =>
+        protocolError(404, 'Failed to resolve download URL for attachment "99999": 404')
+    })
+    const c = new AtlassianClient(MCP_AUTH, noFetch, 15000, 60000, () => [], rovo.factory)
+    const dest = tmpFile()
+    await expect(c.downloadAttachment('99999', dest)).rejects.toMatchObject({ code: 'not-found' })
+    expect(fs.existsSync(dest)).toBe(false)
   })
 })
