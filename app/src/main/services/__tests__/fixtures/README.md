@@ -47,7 +47,10 @@ No `detailsUrl` came back null in this capture. An earlier probe of `cli/cli#139
    exactly what design decision 8 needs, but it means "CheckRun ⇒ analyzable" would have been wrong.
 3. **`contexts(first: 100)` really does truncate.** A probe of `vercel/next.js#96298` returned
    exactly 100 contexts. The plan's page size is kept (a 100-check PR is already unreadable in the
-   aside), but the cap is real, not theoretical.
+   aside), but the cap is real, not theoretical. **Superseded by #255:** treating the first page
+   as the whole list showed a PR with 293 contexts as green while GitHub reported `FAILURE`, so
+   `fetchPrStatuses` now follows `pageInfo` (pinned to the head `oid`) and checks GitHub's own
+   `statusCheckRollup.state` against what it read.
 
 ## `prStatus.partial-error.json` — GraphQL partial failure
 

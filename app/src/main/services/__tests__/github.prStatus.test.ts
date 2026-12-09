@@ -54,6 +54,264 @@ function payload(over: Record<string, unknown> = {}): string {
   })
 }
 
+const OID = 'a'.repeat(40)
+
+type Node = Record<string, unknown>
+
+function checkRun(name: string, conclusion: string, isRequired = false): Node {
+  return {
+    __typename: 'CheckRun',
+    name,
+    status: 'COMPLETED',
+    conclusion,
+    isRequired,
+    detailsUrl: null
+  }
+}
+
+function passes(n: number, prefix = 'job'): Node[] {
+  return Array.from({ length: n }, (_, i) => checkRun(`${prefix} ${i}`, 'SUCCESS'))
+}
+
+/** The first, batched response for one target, with GitHub's paging fields. */
+function page1(
+  nodes: Node[],
+  opts: { hasNextPage: boolean; endCursor?: string; state?: string; alias?: string }
+): string {
+  return JSON.stringify({
+    data: { [opts.alias ?? 't0']: prBlock(nodes, opts) }
+  })
+}
+
+function prBlock(
+  nodes: Node[],
+  opts: { hasNextPage: boolean; endCursor?: string; state?: string }
+): unknown {
+  return {
+    pullRequest: {
+      number: 42,
+      url: 'https://github.com/acme/widget/pull/42',
+      state: 'OPEN',
+      isDraft: false,
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'BLOCKED',
+      reviewDecision: null,
+      commits: {
+        nodes: [
+          {
+            commit: {
+              oid: OID,
+              statusCheckRollup: {
+                state: opts.state ?? 'FAILURE',
+                contexts: {
+                  pageInfo: { hasNextPage: opts.hasNextPage, endCursor: opts.endCursor ?? null },
+                  nodes
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+
+/** A follow-up response: the next page of one commit's contexts, fetched by oid. */
+function nextPage(nodes: Node[], hasNextPage: boolean, endCursor: string | null = null): unknown {
+  return {
+    object: {
+      statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor }, nodes } }
+    }
+  }
+}
+
+describe('fetchPrStatuses — more than one page of checks (#255)', () => {
+  it('asks GitHub for paging info, the head commit and its own rollup verdict', () => {
+    const q = buildPrStatusQuery([T0])
+    expect(q).toContain('pageInfo { hasNextPage endCursor }')
+    expect(q).toMatch(/commit \{ oid statusCheckRollup \{\s*state/)
+  })
+
+  it('fetches every page and reports a failure that sits past the 100th check', async () => {
+    const calls: string[] = []
+    const run: Runner = async (_cmd, args) => {
+      const query = args.find((a) => a.startsWith('query='))!
+      calls.push(query)
+      if (calls.length === 1) return page1(passes(100), { hasNextPage: true, endCursor: 'MTAw' })
+      return JSON.stringify({
+        data: { t0: nextPage([checkRun('e2e', 'FAILURE'), ...passes(30, 'late')], false) }
+      })
+    }
+    const s = (await fetchPrStatuses(run, [T0], NOW)).get(prTargetKey(T0))!
+    expect(calls).toHaveLength(2)
+    // The follow-up is pinned to the commit page 1 came from, and continues from its cursor.
+    expect(calls[1]).toContain(`object(oid: "${OID}")`)
+    expect(calls[1]).toContain('after: "MTAw"')
+    expect(calls[1]).toContain('isRequired(pullRequestNumber: 42)')
+    expect(s.checks).toHaveLength(131)
+    expect(s.checks.filter((c) => c.bucket === 'fail').map((c) => c.name)).toEqual(['e2e'])
+    expect(s.rollup).toBe('failing')
+    expect(s.error).toBeNull()
+  })
+
+  it('computes the rollup over all pages, so a required check on page 2 changes what gates', async () => {
+    // Page 1 alone has nothing required, so its non-required failure would gate (→ failing).
+    // Page 2 carries the repository's required check, which is green: the failure does not
+    // gate after all, and the honest verdict is unstable.
+    let n = 0
+    const run: Runner = async () => {
+      n++
+      if (n === 1)
+        return page1([checkRun('lint', 'FAILURE'), ...passes(99)], {
+          hasNextPage: true,
+          endCursor: 'MTAw'
+        })
+      return JSON.stringify({
+        data: { t0: nextPage([checkRun('build', 'SUCCESS', true)], false) }
+      })
+    }
+    const s = (await fetchPrStatuses(run, [T0], NOW)).get(prTargetKey(T0))!
+    expect(s.rollup).toBe('unstable')
+  })
+
+  it('keeps paging until GitHub says there is no next page', async () => {
+    let n = 0
+    const run: Runner = async () => {
+      n++
+      if (n === 1) return page1(passes(100), { hasNextPage: true, endCursor: 'MTAw' })
+      if (n === 2) return JSON.stringify({ data: { t0: nextPage(passes(100, 'b'), true, 'MjAw') } })
+      return JSON.stringify({ data: { t0: nextPage([checkRun('last', 'FAILURE')], false) } })
+    }
+    const s = (await fetchPrStatuses(run, [T0], NOW)).get(prTargetKey(T0))!
+    expect(n).toBe(3)
+    expect(s.checks).toHaveLength(201)
+    expect(s.rollup).toBe('failing')
+  })
+
+  it('pages several pull requests in one round trip per page, and only the ones that need it', async () => {
+    const T1 = { owner: 'acme', repo: 'gadget', number: 7 }
+    const T2 = { owner: 'acme', repo: 'small', number: 3 }
+    const calls: string[] = []
+    const run: Runner = async (_cmd, args) => {
+      calls.push(args.find((a) => a.startsWith('query='))!)
+      if (calls.length === 1) {
+        return JSON.stringify({
+          data: {
+            t0: prBlock(passes(100), { hasNextPage: true, endCursor: 'MTAw' }),
+            t1: prBlock(passes(100), { hasNextPage: true, endCursor: 'MTAw', state: 'SUCCESS' }),
+            t2: prBlock(passes(3), { hasNextPage: false, state: 'SUCCESS' })
+          }
+        })
+      }
+      return JSON.stringify({
+        data: {
+          t0: nextPage([checkRun('a', 'FAILURE')], false),
+          t1: nextPage(passes(5, 'z'), false)
+        }
+      })
+    }
+    const map = await fetchPrStatuses(run, [T0, T1, T2], NOW)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toContain('t0: repository(owner: "acme", name: "widget")')
+    expect(calls[1]).toContain('t1: repository(owner: "acme", name: "gadget")')
+    expect(calls[1]).not.toContain('"small"')
+    expect(map.get(prTargetKey(T0))!.rollup).toBe('failing')
+    expect(map.get(prTargetKey(T1))!.checks).toHaveLength(105)
+    expect(map.get(prTargetKey(T2))!.rollup).toBe('passing')
+  })
+
+  it('marks the pull request unavailable, never green, when a later page cannot be read', async () => {
+    let n = 0
+    const run: Runner = async () => {
+      n++
+      if (n === 1)
+        return page1(passes(100), { hasNextPage: true, endCursor: 'MTAw', state: 'FAILURE' })
+      throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' })
+    }
+    const s = (await fetchPrStatuses(run, [T0], NOW)).get(prTargetKey(T0))!
+    expect(s.rollup).toBe('unavailable')
+    expect(s.checks).toEqual([])
+    expect(s.error).toBeTruthy()
+  })
+
+  it('marks only the pull request whose later page failed unavailable', async () => {
+    const T1 = { owner: 'acme', repo: 'gadget', number: 7 }
+    let n = 0
+    const run: Runner = async () => {
+      n++
+      if (n === 1) {
+        return JSON.stringify({
+          data: {
+            t0: prBlock(passes(100), { hasNextPage: true, endCursor: 'MTAw' }),
+            t1: prBlock(passes(100), { hasNextPage: true, endCursor: 'MTAw' })
+          }
+        })
+      }
+      throw Object.assign(new Error('Command failed'), {
+        stdout: JSON.stringify({
+          data: { t0: nextPage([checkRun('a', 'FAILURE')], false), t1: null },
+          errors: [{ path: ['t1'], message: 'Something went wrong while executing your query.' }]
+        })
+      })
+    }
+    const map = await fetchPrStatuses(run, [T0, T1], NOW)
+    expect(map.get(prTargetKey(T0))!.rollup).toBe('failing')
+    const bad = map.get(prTargetKey(T1))!
+    expect(bad.rollup).toBe('unavailable')
+    expect(bad.error).toMatch(/something went wrong/i)
+  })
+
+  it('marks the pull request unavailable when a later page carries a null node', async () => {
+    let n = 0
+    const run: Runner = async () => {
+      n++
+      if (n === 1) return page1(passes(100), { hasNextPage: true, endCursor: 'MTAw' })
+      return JSON.stringify({ data: { t0: nextPage([null as unknown as Node], false) } })
+    }
+    const s = (await fetchPrStatuses(run, [T0], NOW)).get(prTargetKey(T0))!
+    expect(s.rollup).toBe('unavailable')
+  })
+
+  it('gives up with unavailable, not a partial green, past the page cap', async () => {
+    let n = 0
+    const run: Runner = async () => {
+      n++
+      if (n === 1) return page1(passes(100), { hasNextPage: true, endCursor: 'c1' })
+      return JSON.stringify({ data: { t0: nextPage(passes(100, `p${n}`), true, `c${n}`) } })
+    }
+    const s = (await fetchPrStatuses(run, [T0], NOW)).get(prTargetKey(T0))!
+    expect(s.rollup).toBe('unavailable')
+    expect(s.error).toMatch(/more than \d+ checks/i)
+    expect(n).toBeLessThan(50)
+  })
+
+  it('refuses to interpolate a cursor or oid that is not the shape GitHub sends', async () => {
+    const calls: string[] = []
+    const run: Runner = async (_cmd, args) => {
+      calls.push(args.find((a) => a.startsWith('query='))!)
+      return page1(passes(100), { hasNextPage: true, endCursor: '") { evil }' })
+    }
+    const s = (await fetchPrStatuses(run, [T0], NOW)).get(prTargetKey(T0))!
+    expect(calls).toHaveLength(1)
+    expect(s.rollup).toBe('unavailable')
+  })
+
+  it('does not show green when GitHub says FAILURE and no read check failed', async () => {
+    // The list is complete by its own paging, yet GitHub's verdict is red — something changed
+    // between pages, or a check is missing. A green dot would be a lie either way.
+    const run: Runner = async () => page1(passes(5), { hasNextPage: false, state: 'FAILURE' })
+    const s = (await fetchPrStatuses(run, [T0], NOW)).get(prTargetKey(T0))!
+    expect(s.rollup).toBe('unavailable')
+    expect(s.error).toMatch(/GitHub reports/i)
+  })
+
+  it('shows running, not passing, when GitHub is still waiting on a check Argus cannot see', async () => {
+    const run: Runner = async () => page1(passes(5), { hasNextPage: false, state: 'EXPECTED' })
+    const s = (await fetchPrStatuses(run, [T0], NOW)).get(prTargetKey(T0))!
+    expect(s.rollup).toBe('running')
+  })
+})
+
 describe('buildPrStatusQuery', () => {
   it('aliases one repository block per target', () => {
     const q = buildPrStatusQuery([T0, { owner: 'other', repo: 'thing', number: 7 }])
@@ -295,6 +553,19 @@ describe('fetchPrStatuses', () => {
       expect(c.name.length).toBeGreaterThan(0)
       expect(['pass', 'fail', 'cancelled', 'pending', 'skipped']).toContain(c.bucket)
     }
+  })
+
+  it('does not treat a GitHub FAILURE as unexplained when a non-required cancelled check explains it', async () => {
+    // GitHub's rollup counts a cancelled run against the commit; Argus does not count a
+    // non-gating one. That disagreement is a difference in rules, not a missing check.
+    const run: Runner = async () =>
+      page1([checkRun('build', 'SUCCESS', true), checkRun('flaky', 'CANCELLED')], {
+        hasNextPage: false,
+        state: 'FAILURE'
+      })
+    const s = (await fetchPrStatuses(run, [T0], NOW)).get(prTargetKey(T0))!
+    expect(s.rollup).toBe('passing')
+    expect(s.error).toBeNull()
   })
 
   it('buckets a real commit where one job broke and the concurrency group killed two others as exactly one fail, not three', () => {
