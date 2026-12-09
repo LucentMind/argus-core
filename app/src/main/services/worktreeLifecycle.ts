@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { caseWorktreeDir, withRepoLock, worktreesRoot } from './workspaces'
-import { casePrWorktreeDir, type GitRunner } from './prWorktree'
+import { casePrWorktreeDir, defaultGitRunner, type GitRunner } from './prWorktree'
 import { appendDeletionAudit } from './deletionAudit'
 import type {
   WorktreeListItem,
@@ -13,14 +11,6 @@ import type {
   WorktreeRemoveOutcome,
   WorktreeState
 } from '../../shared/worktrees'
-
-const execFileAsync = promisify(execFile)
-const GIT_TIMEOUT_MS = 60_000
-
-const realGit: GitRunner = async (cwd, args, timeoutMs) => {
-  const { stdout } = await execFileAsync('git', args, { cwd, timeout: timeoutMs ?? GIT_TIMEOUT_MS })
-  return stdout.trim()
-}
 
 /** Debris prefix. A `.trash-*` directory is a checkout that was renamed out of the way and
  *  whose deletion did not finish; nothing refers to it, so it is removable on sight. */
@@ -135,17 +125,27 @@ export function caseWorktrees(
  * `git worktree remove` protects modified and untracked files and nothing else. It removes a
  * detached checkout holding a commit no ref reaches without complaint, and every PR checkout is
  * detached. Ignored files do not count: build output is disposable.
+ *
+ * Only a LINKED worktree can be judged at all, and one is recognised by its `.git` being a FILE
+ * (`gitdir: ...`). "A ref contains HEAD" means the work is safe elsewhere only because a linked
+ * worktree's refs live in another repository, which outlives the directory. A standalone
+ * repository (a `.git` DIRECTORY, say one an agent ran `git init` in) keeps its refs inside the
+ * directory itself: its own branch always contains HEAD, and removing it takes the only copy.
+ * Anything without a `.git` file is `unknown`, which nothing removes without asking. Without a
+ * `.git` of its own git would also walk UP and answer for whatever repository contains the
+ * data root.
+ *
+ * Status runs with `--no-optional-locks`, so listing checkouts never takes `index.lock` out from
+ * under an agent's concurrent git command in the same tree.
  */
 export async function inspectWorktree(
   dir: string,
   deps: { run?: GitRunner } = {}
 ): Promise<WorktreeState> {
-  const run = deps.run ?? realGit
-  // Without its own `.git` this is not a checkout, and git would walk UP and answer for
-  // whatever repository happens to contain the data root.
-  if (!fs.existsSync(path.join(dir, '.git'))) return 'unknown'
+  const run = deps.run ?? defaultGitRunner
+  if (!isFile(path.join(dir, '.git'))) return 'unknown'
   try {
-    if ((await run(dir, ['status', '--porcelain'])) !== '') return 'dirty'
+    if ((await run(dir, ['--no-optional-locks', 'status', '--porcelain'])) !== '') return 'dirty'
     const ref = await run(dir, [
       'for-each-ref',
       '--contains',
@@ -156,6 +156,14 @@ export async function inspectWorktree(
     return ref === '' ? 'local-commits' : 'clean'
   } catch {
     return 'unknown'
+  }
+}
+
+function isFile(p: string): boolean {
+  try {
+    return fs.statSync(p).isFile()
+  } catch {
+    return false
   }
 }
 
@@ -181,6 +189,10 @@ export interface RemoveWorktreeOptions {
   repoPath?: string
   /** Re-checked INSIDE the repo lock. False means the world changed and nothing is touched. */
   precondition?: () => boolean
+  /** The owning case has work in flight. Asked INSIDE the repo lock, before anything is
+   *  inspected: the wait for the lock can be long, and a turn can start during it. True answers
+   *  `busy` and touches nothing. */
+  isBusy?: () => boolean
   /** Whether any case still binds PR `prNumber` of `repoPath`. Absent means leave PR refs alone. */
   prStillBound?: (repoPath: string, prNumber: number) => boolean
   run?: GitRunner
@@ -195,25 +207,36 @@ const PR_REF = /^refs\/argus\/pr\/(\d+)$/
  * tree (EPERM for an open file, EBUSY for a process standing in it), leaving a tree that still
  * reads clean. Deleting in place can stop halfway, and the half-deleted tree then reads as
  * dirty for ever after.
+ *
+ * Only ever acts on a direct child of `worktrees/` that is not dot-prefixed: any other `dir`
+ * (a path built from an unchecked slug, this module's own `.trash-*` debris) is `skipped`
+ * before anything is inspected or renamed, forced or not.
+ *
+ * The trash is deleted AFTER the repo lock is released, asynchronously: deleting a whole tree
+ * takes long, and neither the main process's event loop nor another case's git work on the same
+ * repository should wait on it. It is still awaited before this returns.
  */
 export async function removeWorktree(
   argusHome: string,
   dir: string,
   opts: RemoveWorktreeOptions = {}
 ): Promise<WorktreeRemoveOutcome> {
-  const run = opts.run ?? realGit
+  if (!isCheckoutDir(argusHome, dir)) return { result: 'skipped' }
+  const run = opts.run ?? defaultGitRunner
   if (!fs.existsSync(dir)) return { result: 'absent' }
   const repo = opts.repoPath ?? (await sourceRepoOf(dir, run))
 
-  const work = async (): Promise<WorktreeRemoveOutcome> => {
-    if (opts.precondition && !opts.precondition()) return { result: 'skipped' }
-    if (!fs.existsSync(dir)) return { result: 'absent' }
+  const work = async (): Promise<{ outcome: WorktreeRemoveOutcome; trash?: string }> => {
+    if (opts.isBusy?.()) return { outcome: { result: 'busy' } }
+    if (opts.precondition && !opts.precondition()) return { outcome: { result: 'skipped' } }
+    if (!fs.existsSync(dir)) return { outcome: { result: 'absent' } }
     // Taken even when forcing, so a forced removal can say what it took with it.
     const state = await inspectWorktree(dir, { run })
-    if (state !== 'clean' && !opts.force) return { result: 'kept', state }
+    if (state !== 'clean' && !opts.force) return { outcome: { result: 'kept', state } }
     // Before the rename, while HEAD can still be read: which of OUR pr refs sit on this HEAD.
+    const stillBound = opts.prStillBound
     let prRefs: string[] = []
-    if (repo && opts.prStillBound) {
+    if (repo && stillBound) {
       prRefs = await run(dir, [
         'for-each-ref',
         '--points-at',
@@ -231,24 +254,43 @@ export async function removeWorktree(
     try {
       ;(opts.rename ?? fs.renameSync)(dir, trash)
     } catch (err) {
-      return { result: 'failed', error: (err as Error).message }
+      return { outcome: { result: 'failed', error: (err as Error).message } }
     }
     if (repo) {
       await run(repo, ['worktree', 'prune']).catch((err) =>
         console.warn(`[worktrees] prune in ${repo} failed:`, err)
       )
-      for (const ref of prRefs) await dropPrRef(repo, ref, opts.prStillBound!, run)
+      if (stillBound) for (const ref of prRefs) await dropPrRef(repo, ref, stillBound, run)
     }
-    try {
-      fs.rmSync(trash, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
-    } catch (err) {
-      // Debris by construction; the boot sweep removes every `.trash-*`.
-      console.warn(`[worktrees] left ${path.basename(trash)} for the next launch:`, err)
+    return {
+      outcome: state === 'clean' ? { result: 'removed' } : { result: 'removed', discarded: state },
+      trash
     }
-    return state === 'clean' ? { result: 'removed' } : { result: 'removed', discarded: state }
   }
 
-  return repo ? withRepoLock(repo, work) : work()
+  const { outcome, trash } = await (repo ? withRepoLock(repo, work) : work())
+  if (trash) await deleteTrash(trash)
+  return outcome
+}
+
+/** A direct, non-dot child of `worktrees/`: the only kind of directory this module removes. */
+function isCheckoutDir(argusHome: string, dir: string): boolean {
+  const resolved = path.resolve(dir)
+  const name = path.basename(resolved)
+  if (name === '' || name.startsWith('.')) return false
+  return sameRepoPath(path.dirname(resolved), worktreesRoot(argusHome))
+}
+
+/** Never throws. A tree that will not go is debris by construction: the checkout already left
+ *  (renamed, pruned), and the boot sweep removes every `.trash-*`. */
+async function deleteTrash(trash: string): Promise<boolean> {
+  try {
+    await fs.promises.rm(trash, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+    return true
+  } catch (err) {
+    console.warn(`[worktrees] left ${path.basename(trash)} for the next launch:`, err)
+    return false
+  }
 }
 
 /**
@@ -327,7 +369,8 @@ export interface ReleaseOptions {
   force?: boolean
   /** Measure each checkout before it leaves. Costs a full walk, so off unless a number is shown. */
   measure?: boolean
-  /** The owning case has work in flight: report `busy` and touch nothing. */
+  /** The owning case has work in flight: report `busy` and touch nothing. Asked before each
+   *  checkout and again inside its repo lock. */
   isBusy?: () => boolean
   /** Act only on a checkout no row owns, re-checked inside the repo lock (`skipped` otherwise).
    *  For callers that just dropped a row and must not race the same row coming back. */
@@ -356,6 +399,8 @@ export async function releaseWorktrees(
       outcome = await removeWorktree(argusHome, e.dir, {
         force: opts.force,
         repoPath: e.owners[0]?.repoPath,
+        // Asked again inside the repo lock: the check above can be long stale by then.
+        isBusy: opts.isBusy,
         precondition: opts.ifUnowned
           ? () => !expectedWorktrees(db, argusHome).has(e.name)
           : undefined,
@@ -417,12 +462,9 @@ export async function runWorktreeSweep(
 ): Promise<{ trashRemoved: number; orphansRemoved: number; orphansKept: number }> {
   let trashRemoved = 0
   for (const t of plan.trash) {
-    try {
-      fs.rmSync(t, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
-      trashRemoved++
-    } catch (err) {
-      console.warn(`[worktrees] could not remove ${path.basename(t)}:`, err)
-    }
+    // Asynchronous: this runs in the main process, and a synchronous delete of a whole tree
+    // would freeze every window for its duration.
+    if (await deleteTrash(t)) trashRemoved++
   }
   let orphansRemoved = 0
   let orphansKept = 0
@@ -500,20 +542,26 @@ export async function removeNamedWorktree(
 // — letting go while a row still exists —
 
 /**
- * `removeWorktree` for a checkout a case is letting go of while its own row still exists (a
- * repository being unlinked). It acts only when no OTHER row also maps to the directory name:
- * a name two cases share is not either one's to remove alone.
+ * `removeWorktree` for a checkout `caseSlug` is letting go of while its own row still exists (a
+ * repository being unlinked). It acts only when the directory name is owned, and owned by this
+ * case alone, re-checked inside the repo lock: a name two cases share is not either one's to
+ * remove alone, and a name NO row owns is not this case's at all (a forced call must never
+ * reach a directory merely because a path resolved to it).
  */
 export function removeSoleOwnedWorktree(
   db: DatabaseSync,
   argusHome: string,
+  caseSlug: string,
   dir: string,
-  opts: Pick<RemoveWorktreeOptions, 'force' | 'repoPath' | 'run' | 'rename'> = {}
+  opts: Pick<RemoveWorktreeOptions, 'force' | 'repoPath' | 'isBusy' | 'run' | 'rename'> = {}
 ): Promise<WorktreeRemoveOutcome> {
   const name = path.basename(dir)
   return removeWorktree(argusHome, dir, {
     ...opts,
-    precondition: () => (expectedWorktrees(db, argusHome).get(name) ?? []).length <= 1,
+    precondition: () => {
+      const owners = expectedWorktrees(db, argusHome).get(name) ?? []
+      return owners.length > 0 && owners.every((o) => o.caseSlug === caseSlug)
+    },
     prStillBound: prBoundInDb(db)
   })
 }
@@ -536,6 +584,9 @@ export async function discardDeletedCaseWorktrees(
   const results = await releaseWorktrees(db, argusHome, owned, {
     force: true,
     measure: true,
+    // Ownership re-read inside the lock: a case re-created under the same slug (and bound
+    // again) while this waited keeps its checkout.
+    ifUnowned: true,
     run: deps.run,
     rename: deps.rename
   })
@@ -543,7 +594,7 @@ export async function discardDeletedCaseWorktrees(
     appendDeletionAudit(argusHome, 'case.delete.worktrees', caseSlug, {
       worktrees: results.map((r) => ({
         name: r.name,
-        left: r.outcome.result === 'removed',
+        removed: r.outcome.result === 'removed',
         // What a forced removal took with it; null when the checkout was clean.
         discarded: r.outcome.result === 'removed' ? (r.outcome.discarded ?? null) : null,
         bytes: r.bytes,

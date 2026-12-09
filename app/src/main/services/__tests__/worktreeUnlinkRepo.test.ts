@@ -34,7 +34,7 @@ const refusedRename = (): never => {
 describe('unlinking a repository', () => {
   // What main/index.ts binds: the real removal, which takes the repo lock itself.
   const deps = (over: Partial<UnlinkWorkspaceDeps> = {}): UnlinkWorkspaceDeps => ({
-    remove: (dir, o) => removeSoleOwnedWorktree(db, argusHome, dir, o),
+    remove: (dir, o) => removeSoleOwnedWorktree(db, argusHome, 'NAV-1', dir, o),
     ...over
   })
 
@@ -111,7 +111,7 @@ describe('unlinking a repository', () => {
       repo,
       deps({
         remove: (dir, o) =>
-          removeSoleOwnedWorktree(db, argusHome, dir, { ...o, rename: refusedRename })
+          removeSoleOwnedWorktree(db, argusHome, 'NAV-1', dir, { ...o, rename: refusedRename })
       })
     )
 
@@ -133,6 +133,104 @@ describe('unlinking a repository', () => {
   })
 })
 
+describe('unlinking acts only on what the case actually linked', () => {
+  it('a repository the case never linked: answers unlinked and touches nothing, even forced', async () => {
+    // A checkout of that name exists (made for the case by another path), but no link does.
+    const wt = await ensureWorktree(argusHome, 'NAV-1', repo, 'feature/x')
+    fs.writeFileSync(path.join(wt, 'note.txt'), 'x\n')
+    const remove = vi.fn<UnlinkWorkspaceDeps['remove']>(async () => ({ result: 'removed' }))
+
+    expect(
+      await unlinkWorkspace(db, argusHome, 'NAV-1', repo, { remove }, { force: true })
+    ).toEqual({ unlinked: true })
+
+    expect(remove).not.toHaveBeenCalled()
+    expect(fs.readFileSync(path.join(wt, 'note.txt'), 'utf8')).toBe('x\n')
+  })
+
+  it('an unknown case throws before anything is touched', async () => {
+    createCase(db, argusHome, { slug: 'NAV-2', title: 'two' })
+    const caseTree = path.join(argusHome, 'cases', 'NAV-2')
+    const remove = vi.fn<UnlinkWorkspaceDeps['remove']>(async () => ({ result: 'removed' }))
+
+    // This slug joined onto `worktrees/` lands on case NAV-2's own directory.
+    await expect(
+      unlinkWorkspace(db, argusHome, 'x/../../cases/NAV-2', repo, { remove }, { force: true })
+    ).rejects.toThrow(/Unknown case/)
+
+    expect(remove).not.toHaveBeenCalled()
+    expect(fs.existsSync(caseTree)).toBe(true)
+  })
+
+  it('removeSoleOwnedWorktree skips, even forced, a checkout no row owns', async () => {
+    const wt = await ensurePrWorktree(argusHome, 'NAV-1', repo, 1) // no binding: nobody owns it
+    fs.writeFileSync(path.join(wt, 'note.txt'), 'x\n')
+
+    expect(
+      await removeSoleOwnedWorktree(db, argusHome, 'NAV-1', wt, { force: true, repoPath: repo })
+    ).toEqual({ result: 'skipped' })
+
+    expect(fs.readFileSync(path.join(wt, 'note.txt'), 'utf8')).toBe('x\n')
+  })
+
+  it('removeSoleOwnedWorktree skips a checkout another case owns alone', async () => {
+    createCase(db, argusHome, { slug: 'NAV-2', title: 'two' })
+    f.bindPr('NAV-2')
+    const wt = await ensurePrWorktree(argusHome, 'NAV-2', repo, 1)
+
+    expect(
+      await removeSoleOwnedWorktree(db, argusHome, 'NAV-1', wt, { force: true, repoPath: repo })
+    ).toEqual({ result: 'skipped' })
+
+    expect(fs.existsSync(wt)).toBe(true)
+  })
+})
+
+describe('unlinking while the case turns busy', () => {
+  it('stays linked when the remover answers busy', async () => {
+    await linkWorkspace(db, argusHome, 'NAV-1', repo)
+    const wt = await ensureWorktree(argusHome, 'NAV-1', repo, 'feature/x')
+
+    expect(
+      await unlinkWorkspace(
+        db,
+        argusHome,
+        'NAV-1',
+        repo,
+        { remove: async () => ({ result: 'busy' }) },
+        { force: true }
+      )
+    ).toEqual({ unlinked: false, reason: 'busy' })
+
+    expect(fs.existsSync(wt)).toBe(true)
+    expect(listStoredWorkspaces(db, 'NAV-1')).toHaveLength(1)
+  })
+
+  it('the remover re-checks busy inside the repo lock, and the link stays', async () => {
+    await linkWorkspace(db, argusHome, 'NAV-1', repo)
+    const wt = await ensureWorktree(argusHome, 'NAV-1', repo, 'feature/x')
+    fs.writeFileSync(path.join(wt, 'note.txt'), 'x\n')
+
+    // What index.ts binds: idle at the early check, busy by the time the lock is held.
+    const res = await unlinkWorkspace(
+      db,
+      argusHome,
+      'NAV-1',
+      repo,
+      {
+        isBusy: () => false,
+        remove: (dir, o) =>
+          removeSoleOwnedWorktree(db, argusHome, 'NAV-1', dir, { ...o, isBusy: () => true })
+      },
+      { force: true }
+    )
+
+    expect(res).toEqual({ unlinked: false, reason: 'busy' })
+    expect(fs.readFileSync(path.join(wt, 'note.txt'), 'utf8')).toBe('x\n')
+    expect(listStoredWorkspaces(db, 'NAV-1')).toHaveLength(1)
+  })
+})
+
 describe('unlinking a repository whose checkout name another case shares', () => {
   it('drops the link and leaves the directory, which is not its alone to remove', async () => {
     // Case `NAV-1-pr1`'s branch checkout and case `NAV-1`'s PR 1 share one directory name.
@@ -147,7 +245,7 @@ describe('unlinking a repository whose checkout name another case shares', () =>
         argusHome,
         'NAV-1-pr1',
         repo,
-        { remove: (dir, o) => removeSoleOwnedWorktree(db, argusHome, dir, o) },
+        { remove: (dir, o) => removeSoleOwnedWorktree(db, argusHome, 'NAV-1-pr1', dir, o) },
         { force: true }
       )
     ).toEqual({ unlinked: true })

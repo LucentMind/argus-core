@@ -19,7 +19,12 @@ import {
   TRASH_PREFIX,
   worktreeBytes
 } from '../worktreeLifecycle'
-import { makeWorktreeFixture, type WorktreeFixture } from './worktreeFixtures'
+import {
+  git,
+  initStandaloneRepo,
+  makeWorktreeFixture,
+  type WorktreeFixture
+} from './worktreeFixtures'
 
 // Every test here spawns real git several times; the defaults are tuned for in-process work.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
@@ -44,6 +49,19 @@ describe('releaseWorktrees', () => {
     })
 
     expect(res).toEqual([{ name: 'repo-NAV-1-pr1', outcome: { result: 'busy' }, bytes: null }])
+    expect(fs.existsSync(wt)).toBe(true)
+  })
+
+  it('asks whether the case is busy again inside the repo lock, after the wait for it', async () => {
+    f.bindPr('NAV-1')
+    const wt = await ensurePrWorktree(argusHome, 'NAV-1', repo, 1)
+    // Idle at the early check, busy by the time the lock is held (a turn started meanwhile).
+    let asked = 0
+    const res = await releaseWorktrees(db, argusHome, caseWorktrees(db, argusHome, 'NAV-1'), {
+      isBusy: () => asked++ > 0
+    })
+
+    expect(res.map((r) => r.outcome)).toEqual([{ result: 'busy' }])
     expect(fs.existsSync(wt)).toBe(true)
   })
 
@@ -220,6 +238,35 @@ describe('the boot sweep', () => {
     expect(res).toEqual({ trashRemoved: 0, orphansRemoved: 0, orphansKept: 0 })
     expect(fs.existsSync(wt)).toBe(true)
     expect(fs.existsSync(casePrWorktreeDir(argusHome, 'NAV-1', repo, 1))).toBe(true)
+  })
+
+  it('keeps a standalone repository placed under worktrees/: its commits exist nowhere else', async () => {
+    const dir = path.join(worktreesRoot(argusHome), 'standalone')
+    initStandaloneRepo(dir)
+    const plan = planWorktreeSweep(db, argusHome)
+    expect(plan.orphans).toEqual([dir])
+
+    expect(await runWorktreeSweep(db, argusHome, plan)).toEqual({
+      trashRemoved: 0,
+      orphansRemoved: 0,
+      orphansKept: 1
+    })
+    expect(git(dir, 'log', '--format=%s')).toBe('only here')
+  })
+
+  it('deletes leftover trash without the synchronous delete that blocks every window', async () => {
+    const trash = path.join(worktreesRoot(argusHome), `${TRASH_PREFIX}gone-abcd1234`)
+    fs.mkdirSync(path.join(trash, 'sub'), { recursive: true })
+    fs.writeFileSync(path.join(trash, 'sub', 'f'), 'x')
+    const rmSync = vi.spyOn(fs, 'rmSync')
+    try {
+      const res = await runWorktreeSweep(db, argusHome, planWorktreeSweep(db, argusHome))
+      expect(res.trashRemoved).toBe(1)
+      expect(rmSync).not.toHaveBeenCalled()
+    } finally {
+      rmSync.mockRestore()
+    }
+    expect(fs.existsSync(trash)).toBe(false)
   })
 
   it('plans nothing when there is no worktrees directory at all', () => {

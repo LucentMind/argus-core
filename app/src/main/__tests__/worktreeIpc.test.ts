@@ -104,7 +104,11 @@ describe('the boot sweep', () => {
 describe('the triggers', () => {
   it('workspaces:unlink removes through the sole-owner remover and forces only on an explicit true', () => {
     const body = handlerBody('IPC.workspacesUnlink')
-    expect(body).toContain('removeSoleOwnedWorktree(db, argusHome, dir, o)')
+    // The remover takes the case slug (it acts only on a name owned by this case alone) and
+    // re-checks busy inside the repo lock.
+    expect(body.replace(/\s+/g, ' ')).toContain(
+      'removeSoleOwnedWorktree(db, argusHome, caseSlug, dir, { ...o, isBusy: () => caseIsBusy(caseSlug) })'
+    )
     expect(body).toContain('isBusy: () => caseIsBusy(caseSlug)')
     expect(body).toContain('force: opts?.force === true')
     // A refusal returns BEFORE the demotion and the broadcast: nothing changed.
@@ -112,6 +116,15 @@ describe('the triggers', () => {
     expect(refuse).toBeGreaterThan(-1)
     expect(body.indexOf('demoteIfModeUnavailable')).toBeGreaterThan(refuse)
     expect(body.indexOf('broadcast(IPC.workspacesChanged')).toBeGreaterThan(refuse)
+  })
+
+  it('workspaces:unlink validates the slug and the repository path before anything else', () => {
+    const body = handlerBody('IPC.workspacesUnlink')
+    const slug = body.indexOf('assertSlug(caseSlug)')
+    const repoPath = body.indexOf('assertRepoPath(repoPath)')
+    expect(slug).toBeGreaterThan(-1)
+    expect(repoPath).toBeGreaterThan(-1)
+    expect(body.indexOf('unlinkWorkspace(')).toBeGreaterThan(Math.max(slug, repoPath))
   })
 
   it('pr:unlink and pr:link both release through the unowned-only, busy-aware seam', () => {

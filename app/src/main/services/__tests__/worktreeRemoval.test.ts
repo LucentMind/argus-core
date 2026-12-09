@@ -4,9 +4,9 @@ import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { createCase } from '../caseService'
 import { removeBinding } from '../prBindings'
-import { worktreesRoot } from '../workspaces'
+import { withRepoLock, worktreesRoot } from '../workspaces'
 import { ensurePrWorktree } from '../prWorktree'
-import { inspectWorktree, prBoundInDb, removeWorktree } from '../worktreeLifecycle'
+import { inspectWorktree, prBoundInDb, removeWorktree, TRASH_PREFIX } from '../worktreeLifecycle'
 import { git, makeWorktreeFixture, type WorktreeFixture } from './worktreeFixtures'
 
 // Every test here spawns real git several times; the defaults are tuned for in-process work.
@@ -117,6 +117,81 @@ describe('removeWorktree', () => {
       result: 'skipped'
     })
     expect(fs.existsSync(wt)).toBe(true)
+  })
+
+  it('refuses a directory outside worktrees/, even forced, and leaves it whole', async () => {
+    const caseTree = path.join(argusHome, 'cases', 'NAV-1')
+    expect(fs.existsSync(caseTree)).toBe(true)
+    // As in any home that has ever had a checkout: the rename target's parent exists.
+    fs.mkdirSync(worktreesRoot(argusHome), { recursive: true })
+    const before = fs.readdirSync(caseTree).sort()
+
+    expect(await removeWorktree(argusHome, caseTree, { force: true })).toEqual({
+      result: 'skipped'
+    })
+    // The same directory spelled through worktrees/ is still not a direct child of it.
+    expect(
+      await removeWorktree(
+        argusHome,
+        path.join(worktreesRoot(argusHome), 'x', '..', '..', 'cases', 'NAV-1'),
+        { force: true }
+      )
+    ).toEqual({ result: 'skipped' })
+
+    expect(fs.readdirSync(caseTree).sort()).toEqual(before)
+    expect(f.trashDirs()).toEqual([])
+  })
+
+  it('refuses a nested directory and dot-prefixed debris under worktrees/', async () => {
+    const wt = await ensurePrWorktree(argusHome, 'NAV-1', repo, 1)
+    const nested = path.join(wt, 'build')
+    fs.mkdirSync(nested)
+    const debris = path.join(worktreesRoot(argusHome), `${TRASH_PREFIX}old-abcd1234`)
+    fs.mkdirSync(debris)
+
+    expect(await removeWorktree(argusHome, nested, { force: true })).toEqual({ result: 'skipped' })
+    expect(await removeWorktree(argusHome, debris, { force: true })).toEqual({ result: 'skipped' })
+    expect(fs.existsSync(nested)).toBe(true)
+    expect(fs.existsSync(debris)).toBe(true)
+  })
+
+  it('reports busy and touches nothing when the case turned busy while it waited for the lock', async () => {
+    const wt = await ensurePrWorktree(argusHome, 'NAV-1', repo, 1)
+    fs.writeFileSync(path.join(wt, 'note.txt'), 'x\n')
+
+    expect(await removeWorktree(argusHome, wt, { force: true, isBusy: () => true })).toEqual({
+      result: 'busy'
+    })
+
+    expect(fs.readFileSync(path.join(wt, 'note.txt'), 'utf8')).toBe('x\n')
+    expect(f.isRegistered(wt)).toBe(true)
+    expect(f.trashDirs()).toEqual([])
+  })
+
+  it('releases the repo lock before deleting the trash, and still deletes it before returning', async () => {
+    const wt = await ensurePrWorktree(argusHome, 'NAV-1', repo, 1)
+    const realRm = fs.promises.rm
+    let releaseRm!: () => void
+    const gate = new Promise<void>((r) => (releaseRm = r))
+    const rm = vi
+      .spyOn(fs.promises, 'rm')
+      .mockImplementation(async (...args: Parameters<typeof fs.promises.rm>) => {
+        await gate
+        return realRm(...args)
+      })
+    try {
+      const removal = removeWorktree(argusHome, wt, { repoPath: repo })
+      await vi.waitFor(() => expect(rm).toHaveBeenCalled(), { timeout: 10_000 })
+      // The checkout is gone from git's view and the lock is free while the delete still runs.
+      expect(await withRepoLock(repo, async () => 'lock was free')).toBe('lock was free')
+      expect(f.trashDirs()).toHaveLength(1)
+
+      releaseRm()
+      expect(await removal).toEqual({ result: 'removed' })
+      expect(f.trashDirs()).toEqual([])
+    } finally {
+      rm.mockRestore()
+    }
   })
 
   it('reports absent for a directory that is not there', async () => {

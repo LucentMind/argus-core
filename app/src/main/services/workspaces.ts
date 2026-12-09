@@ -149,6 +149,9 @@ export interface UnlinkWorkspaceDeps {
  * This used to run `git worktree remove --force` unconditionally, which discarded whatever the
  * checkout held without a word. Now a checkout that is not clean comes back as `needs-confirm`,
  * and only a call with `force` (made after the user was asked) removes it.
+ *
+ * The stored links are read FIRST: an unknown case throws before anything is touched, and a
+ * repository this case never linked has nothing to unlink, so nothing on disk is acted on for it.
  */
 export async function unlinkWorkspace(
   db: DatabaseSync,
@@ -158,6 +161,9 @@ export async function unlinkWorkspace(
   deps: UnlinkWorkspaceDeps,
   opts: { force?: boolean } = {}
 ): Promise<WorkspaceUnlinkResult> {
+  if (!listStoredWorkspaces(db, caseSlug).some((w) => w.path === repoPath)) {
+    return { unlinked: true }
+  }
   const wt = caseWorktreeDir(argusHome, caseSlug, repoPath)
   if (fs.existsSync(wt)) {
     // No force past this one: while the case is working, even a confirmed discard would pull

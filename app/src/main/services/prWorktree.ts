@@ -23,8 +23,17 @@ const PROBE_TIMEOUT_MS = 10_000
  */
 export type GitRunner = (cwd: string, args: string[], timeoutMs?: number) => Promise<string>
 
-const realGit: GitRunner = async (cwd, args, timeoutMs) => {
-  const { stdout } = await execFileAsync('git', args, { cwd, timeout: timeoutMs ?? GIT_TIMEOUT_MS })
+/** `execFile` stops at 1 MB of stdout by default, and `git status --porcelain` on a checkout
+ *  with a very large untracked tree passes that; an overflow would read as a failed command. */
+const GIT_MAX_BUFFER = 64 * 1024 * 1024
+
+/** The one real `GitRunner`, shared by this module and worktreeLifecycle.ts. */
+export const defaultGitRunner: GitRunner = async (cwd, args, timeoutMs) => {
+  const { stdout } = await execFileAsync('git', args, {
+    cwd,
+    timeout: timeoutMs ?? GIT_TIMEOUT_MS,
+    maxBuffer: GIT_MAX_BUFFER
+  })
   return stdout.trim()
 }
 
@@ -96,7 +105,7 @@ export async function ensurePrWorktree(
   prNumber: number,
   deps?: { run?: GitRunner }
 ): Promise<string> {
-  const run = deps?.run ?? realGit
+  const run = deps?.run ?? defaultGitRunner
   const git = (cwd: string, ...args: string[]): Promise<string> => run(cwd, args)
   // Before the lock, so `lockMs` reports queueing behind another git op on this clone —
   // the repo mutex is shared with branch checkouts (workspaces.ts), so a mode switch can

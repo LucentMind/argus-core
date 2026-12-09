@@ -3107,6 +3107,9 @@ function registerIpc(): void {
       // The checkout goes before the link does. A refusal (it holds work, the case is busy, the
       // tree is held open) comes back as a VALUE with the repository still linked: the repo
       // chip asks the user and calls again with `force`.
+      // Validated first: the slug is joined onto a path below, and a forced call removes.
+      assertSlug(caseSlug)
+      assertRepoPath(repoPath)
       const res = await unlinkWorkspace(
         db,
         argusHome,
@@ -3114,7 +3117,12 @@ function registerIpc(): void {
         repoPath,
         {
           isBusy: () => caseIsBusy(caseSlug),
-          remove: (dir, o) => removeSoleOwnedWorktree(db, argusHome, dir, o)
+          // Busy is asked again inside the repo lock: the wait for it can be long.
+          remove: (dir, o) =>
+            removeSoleOwnedWorktree(db, argusHome, caseSlug, dir, {
+              ...o,
+              isBusy: () => caseIsBusy(caseSlug)
+            })
         },
         { force: opts?.force === true }
       )
