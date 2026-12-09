@@ -16,6 +16,7 @@ import {
   DisclosureChevron
 } from './settingsLayout'
 import { UpdateSettings } from './UpdateSettings'
+import { WorktreesRow } from './WorktreesRow'
 import type { SettingsPayload } from '../../../../shared/settings'
 
 /**
@@ -273,6 +274,7 @@ export function GeneralSettings({ payload }: { payload: SettingsPayload }): Reac
             Change…
           </Btn>
         </SettingRow>
+        <WorktreesRow />
         <SettingRow label="Onboarding" description="Re-open the first-run setup wizard.">
           <Btn onClick={() => onboardingReplay.request()}>Re-run onboarding</Btn>
           <Btn onClick={() => tourStore.startTour()}>Take the feature tour</Btn>
