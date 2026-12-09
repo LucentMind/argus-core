@@ -123,6 +123,14 @@ describe('the triggers', () => {
     expect(seam.slice(0, 400)).toContain('ifUnowned: true')
     expect(seam.slice(0, 400)).toContain('isBusy: () => caseIsBusy(caseSlug)')
   })
+
+  it('cases:archive releases WITHOUT force', () => {
+    const body = handlerBody('IPC.casesArchive')
+    expect(body).toContain('releaseWorktrees: (s) =>')
+    const call = body.slice(body.indexOf('releaseWorktrees: (s) =>'))
+    expect(call.slice(0, 200)).toContain('caseWorktrees(db, argusHome, s)')
+    expect(call.slice(0, 200)).not.toContain('force')
+  })
 })
 
 describe('the preload bridge', () => {

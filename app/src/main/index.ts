@@ -3339,7 +3339,11 @@ function registerIpc(): void {
             // database handle, so neither assertCaseWritable nor the freeze can see it.
             openExternalApps: () =>
               (externalAppHost?.list(slug) ?? []).filter((a) => a.status === 'running')
-          })
+          }),
+        // WITHOUT force: only clean checkouts leave. One that holds work stays, still owned by
+        // the archived case, and the result names it.
+        releaseWorktrees: (s) =>
+          releaseWorktrees(db, argusHome, caseWorktrees(db, argusHome, s), { measure: true })
       }
     )
     // Deliberately NO `caseWatch.unwatch(slug)` here, unlike cases:delete. A deleted case stops
@@ -3362,6 +3366,8 @@ function registerIpc(): void {
     // And the `archived_at` flag itself, which no evidence event carries: the archived badge
     // and the write affordances a second window must stop offering.
     broadcast(IPC.casesChanged, slug)
+    // Repo chips read worktree state, and a checkout may just have left.
+    if (res.worktreesRemoved > 0) broadcast(IPC.workspacesChanged, slug)
     return res
   })
 

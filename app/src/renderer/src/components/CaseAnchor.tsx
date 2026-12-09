@@ -5,6 +5,7 @@ import { uiStore } from '../lib/uiStore'
 import { notice } from '../lib/noticeStore'
 import { confirm } from '../lib/confirmStore'
 import { settingsStore } from '../lib/settingsStore'
+import { describeWorktreeState } from '../../../shared/worktrees'
 import { useDistillJob, distillMenuLabel, isDistillInFlight } from '../lib/distillJob'
 import { CASE_RESOLUTIONS } from '../../../shared/types'
 import type { CaseResolution, CaseStatus } from '../../../shared/types'
@@ -215,13 +216,23 @@ export function CaseAnchor({
       message:
         'Evidence, artifacts and transcripts move to a zip in your archive folder, freeing ' +
         'their disk space. Findings, RCA and the case summary stay — the case keeps helping ' +
-        'future cases. You can restore it any time.',
+        'future cases. Repository checkouts made for this case are removed too, except any ' +
+        'that hold uncommitted work. You can restore it any time.',
       confirmLabel: 'Archive'
     })
     if (!ok) return
     setArchiveBusy('archive')
     try {
-      await window.argus.cases.archive(slug)
+      const res = await window.argus.cases.archive(slug)
+      // A checkout that holds work is never archived away. Say which, or it is a leak the user
+      // only finds by looking at their disk.
+      if (res.worktreesKept.length > 0) {
+        notice(
+          `Archived. Kept ${res.worktreesKept
+            .map((k) => `${k.name} (${describeWorktreeState(k.state)})`)
+            .join(', ')}. See Settings → General → Repository checkouts.`
+        )
+      }
     } catch (err) {
       notice((err as Error).message, 'danger')
     } finally {

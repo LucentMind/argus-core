@@ -49,7 +49,13 @@ beforeEach(() => {
   archiveSizeMock = vi.fn()
   archiveSizeMock.mockResolvedValue(431_820_800)
   archiveMock = vi.fn()
-  archiveMock.mockResolvedValue({ slug: 'NN-5187', bundlePath: '/a/NN-5187.zip' })
+  archiveMock.mockResolvedValue({
+    slug: 'NN-5187',
+    bundlePath: '/a/NN-5187.zip',
+    worktreesRemoved: 0,
+    worktreeBytesFreed: 0,
+    worktreesKept: []
+  })
   restoreMock = vi.fn()
   restoreMock.mockResolvedValue({ slug: 'NN-5187' })
   window.argus = {
@@ -784,6 +790,37 @@ describe('archive actions', () => {
     fireEvent.click(screen.getByText('Archive case…'))
     fireEvent.click(await screen.findByRole('button', { name: 'Archive' }))
     await vi.waitFor(() => expect(archiveMock).toHaveBeenCalledWith('NN-5187'))
+  })
+
+  it('says nothing after an archive that kept no checkout', async () => {
+    const user = userEvent.setup()
+    renderAnchor({ archivedAt: null })
+    await openMenu(user)
+    fireEvent.click(screen.getByText('Archive case…'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Archive' }))
+    await vi.waitFor(() => expect(archiveMock).toHaveBeenCalledWith('NN-5187'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(noticeStore.get().notices).toHaveLength(0)
+  })
+
+  it('names a checkout the archive kept, and why', async () => {
+    archiveMock.mockResolvedValue({
+      slug: 'NN-5187',
+      bundlePath: '/a/NN-5187.zip',
+      worktreesRemoved: 1,
+      worktreeBytesFreed: 1024,
+      worktreesKept: [{ name: 'widget-NN-5187-pr3', state: 'dirty' }]
+    })
+    const user = userEvent.setup()
+    renderAnchor({ archivedAt: null })
+    await openMenu(user)
+    fireEvent.click(screen.getByText('Archive case…'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Archive' }))
+    await vi.waitFor(() => expect(noticeStore.get().notices).toHaveLength(1))
+    expect(noticeStore.get().notices[0].message).toContain(
+      'widget-NN-5187-pr3 (has uncommitted changes)'
+    )
+    expect(noticeStore.get().notices[0].tone).not.toBe('danger')
   })
 
   it('surfaces the live-work refusal as the sentence the main process wrote', async () => {
