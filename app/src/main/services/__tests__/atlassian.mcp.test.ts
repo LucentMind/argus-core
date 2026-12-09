@@ -163,6 +163,34 @@ describe('AtlassianClient over Rovo MCP: getIssue', () => {
   })
 })
 
+describe('AtlassianClient over Rovo MCP: protocol errors', () => {
+  it('a JSON-RPC error (numeric code) is http; a plain transport error stays network', async () => {
+    const throwing = (err: Error): AtlassianClient =>
+      new AtlassianClient(
+        MCP_AUTH,
+        noFetch,
+        15000,
+        60000,
+        () => [],
+        fakeRovo({
+          getJiraIssue: () => {
+            throw err
+          },
+          ...base
+        }).factory
+      )
+    await expect(
+      throwing(Object.assign(new Error('Invalid params'), { code: -32602 })).getIssue('NAV-7')
+    ).rejects.toMatchObject({
+      code: 'http',
+      message: 'Atlassian connector error: Invalid params'
+    })
+    await expect(throwing(new Error('ECONNRESET')).getIssue('NAV-7')).rejects.toMatchObject({
+      code: 'network'
+    })
+  })
+})
+
 describe('AtlassianClient over Rovo MCP: link types, probe, site url', () => {
   it('issueLinkTypes reads listJiraIssueLinkTypes via executeRead', async () => {
     const { client, rovo } = mcpClient({ 'executeRead:listJiraIssueLinkTypes': () => LINK_TYPES })
@@ -255,6 +283,23 @@ describe('AtlassianClient over Rovo MCP: comments and search', () => {
       }
     ])
     expect(rovo.stats().opened).toBe(1)
+  })
+
+  it('getComments renders a non-string (ADF) body instead of dropping it', async () => {
+    const adf = {
+      type: 'doc',
+      version: 1,
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello adf' }] }]
+    }
+    const { client } = mcpClient({
+      listJiraIssueComments: () => ({
+        total: 1,
+        isLast: true,
+        comments: [{ id: '1', author: { displayName: 'Test User' }, body: adf, created: 'c' }]
+      })
+    })
+    const out = await client.getComments('NAV-7')
+    expect(out[0].bodyMarkdown).toContain('hello adf')
   })
 
   it('getComments stops on an empty page even if isLast is missing', async () => {
@@ -474,6 +519,33 @@ describe('AtlassianClient over Rovo MCP: uploadAttachment', () => {
       'X-Client-Id': 'client-1'
     })
     expect(rovo.stats()).toEqual({ opened: 1, closed: 1 })
+  })
+
+  it('basenames a hostile filename on disk and refuses redirects on the bearer POST', async () => {
+    let tempPath = ''
+    const inits: RequestInit[] = []
+    const rovo = fakeRovo({
+      ...base,
+      'executeWrite:uploadAttachmentToJiraIssue': (a) => {
+        if (a.filePath) {
+          tempPath = String(a.filePath)
+          return { uploadCommand: CMD(tempPath) }
+        }
+        return { attachment: { attachmentId: 10003 } }
+      }
+    })
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      inits.push(init)
+      return Response.json({ data: { id: 'media-1' } })
+    }) as unknown as typeof fetch
+    const c = new AtlassianClient(MCP_AUTH, fetchImpl, 15000, 60000, () => [], rovo.factory)
+    expect(await c.uploadAttachment('NAV-7', '../evil.md', '# t')).toEqual({
+      id: '10003',
+      filename: '../evil.md'
+    })
+    expect(path.basename(tempPath)).toBe('evil.md')
+    expect(path.basename(path.dirname(tempPath))).toMatch(/^argus-rca-/)
+    expect(inits[0].redirect).toBe('error')
   })
 
   it('an unparseable command fails with the workaround message and posts nothing', async () => {

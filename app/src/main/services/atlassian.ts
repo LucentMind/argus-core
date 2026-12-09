@@ -287,6 +287,9 @@ function rovoConnectError(err: unknown, instanceId: string): AtlassianError {
       "Atlassian rejected the connector's authorization — authorize it again in Settings → Connectors.",
       instanceId
     )
+  // A JSON-RPC protocol error (McpError) carries a numeric code and is not a reachability problem.
+  if (typeof (err as { code?: unknown })?.code === 'number')
+    return new AtlassianError('http', `Atlassian connector error: ${msg}`, instanceId)
   return new AtlassianError('network', `Couldn't reach the Atlassian connector: ${msg}`, instanceId)
 }
 
@@ -589,7 +592,7 @@ export class AtlassianClient {
         })
       )
       const d = data.fields?.description
-      return this.issueDataFrom(data, key, typeof d === 'string' ? d : '')
+      return this.issueDataFrom(data, key, typeof d === 'string' ? d : adfToMarkdown(d))
     }
     const res = await this.request(
       `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${ISSUE_FIELDS}`
@@ -733,7 +736,7 @@ export class AtlassianClient {
               created,
               // Present only on an edited comment (spec §8.1); created == "not edited" downstream.
               updated: typeof c.updated === 'string' ? c.updated : created,
-              bodyMarkdown: typeof c.body === 'string' ? c.body : ''
+              bodyMarkdown: typeof c.body === 'string' ? c.body : adfToMarkdown(c.body)
             })
           }
           startAt += list.length
@@ -893,7 +896,7 @@ export class AtlassianClient {
     instanceId: string
   ): Promise<{ id: string; filename: string }> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-rca-'))
-    const filePath = path.join(dir, filename)
+    const filePath = path.join(dir, path.basename(filename))
     try {
       fs.writeFileSync(filePath, content)
       return await this.withRovo('jira', async (ops) => {
@@ -921,6 +924,8 @@ export class AtlassianClient {
               'Content-Type': 'text/markdown'
             },
             body: content,
+            // The bearer rides this request: never replay it to a redirect target.
+            redirect: 'error',
             signal: AbortSignal.timeout(this.timeoutMs)
           })
         } catch (err) {
@@ -1072,7 +1077,7 @@ export class AtlassianClient {
           node: confluenceNodeRovo(c),
           // v2 returns no _links.webui; viewpage.action resolves on every Cloud site.
           url: `${ops.cloud.siteUrl}/wiki/pages/viewpage.action?pageId=${encodeURIComponent(pageId)}`,
-          markdown: typeof c.body?.value === 'string' ? c.body.value : ''
+          markdown: typeof c.body?.value === 'string' ? c.body.value : adfToMarkdown(c.body?.value)
         }
       })
     }
