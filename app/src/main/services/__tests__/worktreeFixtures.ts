@@ -18,6 +18,20 @@ export function git(cwd: string, ...args: string[]): string {
   }).trim()
 }
 
+/**
+ * A plain `git init` repository at `dir` with one commit that exists nowhere else. Not a linked
+ * worktree: its `.git` is a directory, and its own branch is what "contains" HEAD.
+ */
+export function initStandaloneRepo(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true })
+  git(dir, 'init', '-b', 'main')
+  git(dir, 'config', 'user.email', 't@t')
+  git(dir, 'config', 'user.name', 't')
+  fs.writeFileSync(path.join(dir, 'only-here.txt'), 'x\n')
+  git(dir, 'add', '.')
+  git(dir, 'commit', '-m', 'only here')
+}
+
 export interface WorktreeFixture {
   tmp: string
   argusHome: string

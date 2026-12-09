@@ -4,7 +4,7 @@ import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { createCase } from '../caseService'
 import { ensureWorktree, linkWorkspace, worktreesRoot } from '../workspaces'
-import { ensurePrWorktree } from '../prWorktree'
+import { defaultGitRunner, ensurePrWorktree, type GitRunner } from '../prWorktree'
 import {
   caseWorktrees,
   expectedWorktrees,
@@ -12,7 +12,12 @@ import {
   listWorktrees,
   TRASH_PREFIX
 } from '../worktreeLifecycle'
-import { git, makeWorktreeFixture, type WorktreeFixture } from './worktreeFixtures'
+import {
+  git,
+  initStandaloneRepo,
+  makeWorktreeFixture,
+  type WorktreeFixture
+} from './worktreeFixtures'
 
 // Every test here spawns real git several times; the defaults are tuned for in-process work.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
@@ -138,5 +143,37 @@ describe('inspectWorktree', () => {
     fs.writeFileSync(path.join(dir, 'f.txt'), 'x')
     expect(git(dir, 'status', '--porcelain')).toBe('')
     expect(await inspectWorktree(dir)).toBe('unknown')
+  })
+
+  it('is unknown for a standalone repository, whose commits no other repository keeps', async () => {
+    // Nothing uncommitted, and its own branch contains HEAD: exactly what reads as `clean` for a
+    // linked worktree. Here that branch is the ONLY copy, and it goes with the directory.
+    const dir = path.join(worktreesRoot(argusHome), 'standalone')
+    initStandaloneRepo(dir)
+    expect(git(dir, 'status', '--porcelain')).toBe('')
+    expect(fs.statSync(path.join(dir, '.git')).isDirectory()).toBe(true)
+    expect(await inspectWorktree(dir)).toBe('unknown')
+  })
+
+  it('reads status without taking optional locks', async () => {
+    const wt = await ensurePrWorktree(argusHome, 'NAV-1', repo, 1)
+    const calls: string[][] = []
+    const run: GitRunner = (cwd, args, t) => {
+      calls.push(args)
+      return defaultGitRunner(cwd, args, t)
+    }
+    expect(await inspectWorktree(wt, { run })).toBe('clean')
+    expect(calls[0]).toEqual(['--no-optional-locks', 'status', '--porcelain'])
+  })
+})
+
+describe('the default git runner', () => {
+  it('reads more than execFile’s 1 MB default without overflowing', async () => {
+    // A large untracked tree makes `git status --porcelain` this long; overflowing would read
+    // as `unknown`. A 2 MB blob printed back is the cheap way to produce the same volume.
+    fs.writeFileSync(path.join(repo, 'big.txt'), 'y'.repeat(2 * 1024 * 1024))
+    const sha = git(repo, 'hash-object', '-w', 'big.txt')
+    const out = await defaultGitRunner(repo, ['cat-file', '-p', sha])
+    expect(out.length).toBe(2 * 1024 * 1024)
   })
 })

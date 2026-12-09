@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { deleteCase } from '../caseService'
+import { createCase, deleteCase } from '../caseService'
 import { readDeletionAudit } from '../deletionAudit'
 import { ensurePrWorktree } from '../prWorktree'
 import { ensureWorktree, linkWorkspace } from '../workspaces'
@@ -49,11 +49,11 @@ describe('deleting a case', () => {
     const line = readDeletionAudit(argusHome).find((e) => e.op === 'case.delete.worktrees')!
     expect(line.caseSlug).toBe('NAV-1')
     const recorded = (
-      line.detail.worktrees as { name: string; left: boolean; discarded: string | null }[]
+      line.detail.worktrees as { name: string; removed: boolean; discarded: string | null }[]
     ).sort((a, b) => a.name.localeCompare(b.name))
-    expect(recorded.map(({ name, left, discarded }) => ({ name, left, discarded }))).toEqual([
-      { name: 'repo-NAV-1', left: true, discarded: null },
-      { name: 'repo-NAV-1-pr1', left: true, discarded: 'dirty' }
+    expect(recorded.map(({ name, removed, discarded }) => ({ name, removed, discarded }))).toEqual([
+      { name: 'repo-NAV-1', removed: true, discarded: null },
+      { name: 'repo-NAV-1-pr1', removed: true, discarded: 'dirty' }
     ])
   })
 
@@ -70,7 +70,23 @@ describe('deleting a case', () => {
     expect(res.map((r) => r.outcome.result)).toEqual(['failed'])
     expect(fs.existsSync(prWt)).toBe(true)
     const line = readDeletionAudit(argusHome).find((e) => e.op === 'case.delete.worktrees')!
-    expect(line.detail.worktrees).toMatchObject([{ name: 'repo-NAV-1-pr1', left: false }])
+    expect(line.detail.worktrees).toMatchObject([{ name: 'repo-NAV-1-pr1', removed: false }])
+  })
+
+  it('leaves a checkout whose case came back under the same slug before the discard ran', async () => {
+    f.bindPr('NAV-1')
+    const prWt = await ensurePrWorktree(argusHome, 'NAV-1', repo, 1)
+    fs.writeFileSync(path.join(prWt, 'note.txt'), 'x\n')
+    const owned = caseWorktrees(db, argusHome, 'NAV-1')
+    deleteCase(db, argusHome, 'NAV-1')
+    // Re-created and bound again while the delete's last step was still waiting for the lock.
+    createCase(db, argusHome, { slug: 'NAV-1', title: 'again' })
+    f.bindPr('NAV-1')
+
+    const res = await discardDeletedCaseWorktrees(db, argusHome, 'NAV-1', owned)
+
+    expect(res.map((r) => r.outcome)).toEqual([{ result: 'skipped' }])
+    expect(fs.readFileSync(path.join(prWt, 'note.txt'), 'utf8')).toBe('x\n')
   })
 
   it('writes no audit line for a case that owned no checkout', async () => {
