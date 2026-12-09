@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { caseWorktreeDir, worktreesRoot } from './workspaces'
+import { caseWorktreeDir, withRepoLock, worktreesRoot } from './workspaces'
 import { casePrWorktreeDir, type GitRunner } from './prWorktree'
-import type { WorktreeState } from '../../shared/worktrees'
+import type { WorktreeRemoveOutcome, WorktreeState } from '../../shared/worktrees'
 
 const execFileAsync = promisify(execFile)
 const GIT_TIMEOUT_MS = 60_000
@@ -149,5 +150,141 @@ export async function inspectWorktree(
     return ref === '' ? 'local-commits' : 'clean'
   } catch {
     return 'unknown'
+  }
+}
+
+// — removal —
+
+/** The repository a checkout was made from, or null when git cannot say (moved, deleted). */
+async function sourceRepoOf(dir: string, run: GitRunner): Promise<string | null> {
+  if (!fs.existsSync(path.join(dir, '.git'))) return null
+  try {
+    const common = await run(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+    if (common === '') return null
+    return path.basename(common) === '.git' ? path.dirname(common) : common
+  } catch {
+    return null
+  }
+}
+
+export interface RemoveWorktreeOptions {
+  /** Remove whatever the verdict says. Only ever set after the user was told what is lost. */
+  force?: boolean
+  /** The source repository when the caller knows it (an owned checkout). It is the lock key,
+   *  and it must be the same string `ensureWorktree` locks on. Derived from git when absent. */
+  repoPath?: string
+  /** Re-checked INSIDE the repo lock. False means the world changed and nothing is touched. */
+  precondition?: () => boolean
+  /** Whether any case still binds PR `prNumber` of `repoPath`. Absent means leave PR refs alone. */
+  prStillBound?: (repoPath: string, prNumber: number) => boolean
+  run?: GitRunner
+  /** Seam for the one failure no test can produce portably. */
+  rename?: (from: string, to: string) => void
+}
+
+const PR_REF = /^refs\/argus\/pr\/(\d+)$/
+
+/**
+ * Make one checkout leave. Rename first: a directory rename fails WHOLE when anything holds the
+ * tree (EPERM for an open file, EBUSY for a process standing in it), leaving a tree that still
+ * reads clean. Deleting in place can stop halfway, and the half-deleted tree then reads as
+ * dirty for ever after.
+ */
+export async function removeWorktree(
+  argusHome: string,
+  dir: string,
+  opts: RemoveWorktreeOptions = {}
+): Promise<WorktreeRemoveOutcome> {
+  const run = opts.run ?? realGit
+  if (!fs.existsSync(dir)) return { result: 'absent' }
+  const repo = opts.repoPath ?? (await sourceRepoOf(dir, run))
+
+  const work = async (): Promise<WorktreeRemoveOutcome> => {
+    if (opts.precondition && !opts.precondition()) return { result: 'skipped' }
+    if (!fs.existsSync(dir)) return { result: 'absent' }
+    // Taken even when forcing, so a forced removal can say what it took with it.
+    const state = await inspectWorktree(dir, { run })
+    if (state !== 'clean' && !opts.force) return { result: 'kept', state }
+    // Before the rename, while HEAD can still be read: which of OUR pr refs sit on this HEAD.
+    let prRefs: string[] = []
+    if (repo && opts.prStillBound) {
+      prRefs = await run(dir, [
+        'for-each-ref',
+        '--points-at',
+        'HEAD',
+        '--format=%(refname)',
+        'refs/argus/pr/'
+      ])
+        .then((out) => out.split('\n').filter((l) => PR_REF.test(l)))
+        .catch(() => [])
+    }
+    const trash = path.join(
+      worktreesRoot(argusHome),
+      `${TRASH_PREFIX}${path.basename(dir)}-${crypto.randomBytes(4).toString('hex')}`
+    )
+    try {
+      ;(opts.rename ?? fs.renameSync)(dir, trash)
+    } catch (err) {
+      return { result: 'failed', error: (err as Error).message }
+    }
+    if (repo) {
+      await run(repo, ['worktree', 'prune']).catch((err) =>
+        console.warn(`[worktrees] prune in ${repo} failed:`, err)
+      )
+      for (const ref of prRefs) await dropPrRef(repo, ref, opts.prStillBound!, run)
+    }
+    try {
+      fs.rmSync(trash, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+    } catch (err) {
+      // Debris by construction; the boot sweep removes every `.trash-*`.
+      console.warn(`[worktrees] left ${path.basename(trash)} for the next launch:`, err)
+    }
+    return state === 'clean' ? { result: 'removed' } : { result: 'removed', discarded: state }
+  }
+
+  return repo ? withRepoLock(repo, work) : work()
+}
+
+/**
+ * Delete `refs/argus/pr/<N>` once nothing needs it: no case binds that PR, and no remaining
+ * checkout of this repository sits on it. The second half matters. Two orphans of one PR both
+ * read clean BECAUSE of this ref; dropping it with the first would turn the second into
+ * `local-commits` and strand it.
+ */
+async function dropPrRef(
+  repo: string,
+  ref: string,
+  stillBound: (repoPath: string, prNumber: number) => boolean,
+  run: GitRunner
+): Promise<void> {
+  const n = Number(PR_REF.exec(ref)![1])
+  try {
+    if (stillBound(repo, n)) return
+    const sha = await run(repo, ['rev-parse', '--verify', `${ref}^{commit}`])
+    const listing = await run(repo, ['worktree', 'list', '--porcelain'])
+    const inUse = listing.split('\n').some((l) => l.trim() === `HEAD ${sha}`)
+    if (!inUse) await run(repo, ['update-ref', '-d', ref])
+  } catch (err) {
+    console.warn(`[worktrees] could not tidy ${ref} in ${repo}:`, err)
+  }
+}
+
+/** Same repository? Stored paths and git's answers differ in separators and, on Windows, in
+ *  drive-letter and folder case. */
+export function sameRepoPath(a: string, b: string): boolean {
+  const norm = (p: string): string => {
+    const r = path.resolve(p)
+    return process.platform === 'win32' ? r.toLowerCase() : r
+  }
+  return norm(a) === norm(b)
+}
+
+/** `prStillBound` backed by the bindings table. */
+export function prBoundInDb(db: DatabaseSync): (repoPath: string, prNumber: number) => boolean {
+  return (repoPath, prNumber) => {
+    const rows = db
+      .prepare(`SELECT repo_path FROM pr_bindings WHERE number = ? AND repo_path IS NOT NULL`)
+      .all(prNumber) as unknown as { repo_path: string }[]
+    return rows.some((r) => sameRepoPath(r.repo_path, repoPath))
   }
 }
