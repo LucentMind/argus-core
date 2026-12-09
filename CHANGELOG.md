@@ -4,6 +4,8 @@
 
 32 commits since v2.7.0-beta.1, 65 files changed (+4,504 / −560).
 
+### Added
+
 **Repository checkouts**
 
 - Settings → General → **Repository checkouts** lists every working copy Argus made for a case,
