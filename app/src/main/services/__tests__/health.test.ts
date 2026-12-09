@@ -201,12 +201,46 @@ describe('HealthService', () => {
     const bad = new HealthService(
       deps({
         atlassianConfigured: () => true,
-        atlassianCheck: async () => ({ ok: false, detail: 'HTTP 401' })
+        atlassianCheck: async () => ({ ok: false, detail: 'HTTP 401', code: 'auth' })
       })
     )
     await bad.run(['atlassian-rest'], (r) => results.push(r))
     expect(results[0]).toMatchObject({ ok: false, detail: 'HTTP 401' })
     expect(results[0].fixHint).toMatch(/Re-authorize the Atlassian connector/)
+  })
+
+  it('non-auth failures get the neutral hint, never re-authorize advice', async () => {
+    for (const code of ['network', 'not-configured', 'http', 'not-found']) {
+      const results: HealthCheckResult[] = []
+      const svc = new HealthService(
+        deps({
+          atlassianConfigured: () => true,
+          refsyncConfigured: () => true,
+          atlassianCheck: async () => ({ ok: false, detail: 'boom', code }),
+          confluenceCheck: async () => ({ ok: false, detail: 'boom', code })
+        })
+      )
+      await svc.run(['atlassian-rest', 'confluence-rest'], (r) => results.push(r))
+      expect(results).toHaveLength(2)
+      for (const r of results) {
+        expect(r.fixHint).toBe("Check the connector's site and network (Settings → Connectors).")
+        expect(r.fixHint).not.toMatch(/re-authori[sz]e/i)
+      }
+    }
+  })
+
+  it('confluence-rest auth failure keeps the re-authorize hint', async () => {
+    const results: HealthCheckResult[] = []
+    const svc = new HealthService(
+      deps({
+        refsyncConfigured: () => true,
+        confluenceCheck: async () => ({ ok: false, detail: 'HTTP 401', code: 'auth' })
+      })
+    )
+    await svc.run(['confluence-rest'], (r) => results.push(r))
+    expect(results[0].fixHint).toBe(
+      'Re-authorize the Atlassian connector (Settings → Connectors).'
+    )
   })
 
   it('confluence-rest row appears when a space is configured and maps check results', async () => {

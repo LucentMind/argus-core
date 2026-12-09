@@ -4279,7 +4279,11 @@ function registerIpc(): void {
         const r = await atlassian.probeJira()
         return { ok: true, detail: `Jira reachable (${r.via})` }
       } catch (err) {
-        return { ok: false, detail: (err as Error).message }
+        return {
+          ok: false,
+          detail: (err as Error).message,
+          code: err instanceof AtlassianError ? err.code : undefined
+        }
       }
     },
     refsyncConfigured: () => refSyncStore.get().spaces.length > 0,
@@ -4290,7 +4294,11 @@ function registerIpc(): void {
         const s = await atlassian.getConfluenceSpace(first.key)
         return { ok: true, detail: `space ${s.key} (${s.name}) reachable` }
       } catch (err) {
-        return { ok: false, detail: (err as Error).message }
+        return {
+          ok: false,
+          detail: (err as Error).message,
+          code: err instanceof AtlassianError ? err.code : undefined
+        }
       }
     },
     observabilityProviders: () => observabilityRows,
