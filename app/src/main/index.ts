@@ -155,6 +155,7 @@ import {
   resolveAtlassianCreds,
   type AtlassianAuth
 } from './services/atlassian'
+import { rovoToolCaller, type RovoSessionFactory } from './services/atlassianMcp'
 import { JiraCases } from './services/jiraCases'
 import { createGithubProvider } from './services/tickets/githubProvider'
 import { providerFor, type TicketProviderRegistry } from './services/tickets/provider'
@@ -1073,12 +1074,15 @@ function registerIpc(): void {
   // The clone link-type list is passed as a GETTER, matching every other settings-reading
   // service in this file (settingsTools, defectCorpus.sources, agent): a snapshot here would
   // pin the list to whatever was on disk at boot and need a restart to take effect.
+  // Rovo v2 path: one MCP session per AtlassianClient call / RCA post step (spec §3.3).
+  const rovoSessions: RovoSessionFactory = (instanceId) => mcpService.session(instanceId)
   const atlassian = new AtlassianClient(
     atlassianCreds,
     fetch,
     undefined,
     undefined,
-    () => settingsService.get().jira.cloneLinkTypes
+    () => settingsService.get().jira.cloneLinkTypes,
+    rovoSessions
   )
   const restErrors: Record<string, string> = {} // instanceId → last auth-error message
 
@@ -3466,6 +3470,10 @@ function registerIpc(): void {
           const id = rovoInstanceId(connectorRegistry.get())
           return id ? atlassian.resolveSiteUrl(id) : Promise.resolve(null)
         },
+        // Read per post, after resolveRovoInstanceId (post.ts orders it so a missing connector
+        // reports not-configured first). Re-authorizing onto v2 switches with no restart.
+        transport: () => atlassianCreds().transport ?? 'rest',
+        rovoTool: rovoToolCaller(rovoSessions),
         providers: ticketProviders
       },
       slug
@@ -4268,8 +4276,8 @@ function registerIpc(): void {
     atlassianConfigured: () => atlassianRestConfigured(connectorRegistry.get(), mcpOauth),
     atlassianCheck: async () => {
       try {
-        await atlassian.probeJira()
-        return { ok: true, detail: 'Jira REST reachable' }
+        const r = await atlassian.probeJira()
+        return { ok: true, detail: `Jira reachable (${r.via})` }
       } catch (err) {
         return { ok: false, detail: (err as Error).message }
       }
