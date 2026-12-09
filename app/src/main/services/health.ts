@@ -21,12 +21,19 @@ export interface HealthDeps {
   enabledConnectors: () => Array<{ id: string; name: string }>
   probeConnector: (id: string) => Promise<{ ok: boolean; tools?: DiscoveredTool[]; error?: string }>
   atlassianConfigured: () => boolean
-  atlassianCheck: () => Promise<{ ok: boolean; detail: string }>
+  atlassianCheck: () => Promise<{ ok: boolean; detail: string; code?: string }>
   refsyncConfigured: () => boolean
-  confluenceCheck: () => Promise<{ ok: boolean; detail: string }>
+  confluenceCheck: () => Promise<{ ok: boolean; detail: string; code?: string }>
   /** Enabled observability providers (complete or not): one health row each (id 'observability:<id>'). */
   observabilityProviders: () => Array<{ id: ObservabilityProviderId; label: string }>
   observabilityCheck: (id: ObservabilityProviderId) => Promise<{ ok: boolean; detail: string }>
+}
+
+/** Re-authorizing only helps an auth failure; every other failure gets the neutral hint. */
+function atlassianFixHint(code: string | undefined): string {
+  return code === 'auth'
+    ? 'Re-authorize the Atlassian connector (Settings → Connectors).'
+    : "Check the connector's site and network (Settings → Connectors)."
 }
 
 const STATIC_ROWS: HealthRow[] = [
@@ -120,11 +127,7 @@ export class HealthService {
           ...row,
           ok: r.ok,
           detail: r.detail,
-          ...(r.ok
-            ? {}
-            : {
-                fixHint: 'Re-authorize the Atlassian connector (Settings → Connectors).'
-              })
+          ...(r.ok ? {} : { fixHint: atlassianFixHint(r.code) })
         }
       }
       if (row.id === 'confluence-rest') {
@@ -133,11 +136,7 @@ export class HealthService {
           ...row,
           ok: r.ok,
           detail: r.detail,
-          ...(r.ok
-            ? {}
-            : {
-                fixHint: 'Re-authorize the Atlassian connector (Settings → Connectors).'
-              })
+          ...(r.ok ? {} : { fixHint: atlassianFixHint(r.code) })
         }
       }
       if (row.id.startsWith('observability:')) {
