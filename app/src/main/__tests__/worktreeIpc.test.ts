@@ -1,0 +1,96 @@
+import { describe, it, expect } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import { IPC } from '../../shared/ipc'
+
+/**
+ * `main/index.ts` and `preload/index.ts` import `electron` at module scope, so neither can be
+ * imported into a Vitest test. Like main/__tests__/caseArchiveIpc.test.ts, this file reads them
+ * as source text and asserts the WIRING only.
+ *
+ * SOURCE TEXT IS A WEAK ASSERTION. What these handlers decide is tested for real, against real
+ * git, in the services/__tests__/worktree*.test.ts files. What is only assertable here is that
+ * index.ts binds those functions in, in the order that keeps them correct.
+ */
+const MAIN = path.resolve(__dirname, '..')
+const indexSrc = fs.readFileSync(path.join(MAIN, 'index.ts'), 'utf8')
+const preloadSrc = fs.readFileSync(path.join(MAIN, '..', 'preload', 'index.ts'), 'utf8')
+
+/** The handler body for `channel`, bounded by the NEXT `ipcMain.handle(`. */
+function handlerBody(channelExpr: string): string {
+  const start = indexSrc.search(
+    new RegExp(`ipcMain\\.handle\\(\\s*${channelExpr.replace('.', '\\.')}\\b`)
+  )
+  expect(start).toBeGreaterThan(-1)
+  const next = indexSrc.indexOf('ipcMain.handle(', start + 1)
+  return indexSrc.slice(start, next === -1 ? undefined : next)
+}
+
+describe('the worktree IPC channels', () => {
+  it('are distinct, real channel strings (guards against a vacuous pass below)', () => {
+    const channels = [
+      IPC.worktreesList,
+      IPC.worktreesForCase,
+      IPC.worktreesSize,
+      IPC.worktreesRemove,
+      IPC.worktreesReveal
+    ]
+    expect(channels).toEqual([
+      'worktrees:list',
+      'worktrees:for-case',
+      'worktrees:size',
+      'worktrees:remove',
+      'worktrees:reveal'
+    ])
+    expect(new Set(channels).size).toBe(channels.length)
+  })
+
+  it('every renderer-supplied name goes through findWorktree, never onto a path', () => {
+    for (const ch of ['IPC.worktreesSize', 'IPC.worktreesReveal']) {
+      const body = handlerBody(ch)
+      expect(body).toContain('findWorktree(db, argusHome, name)')
+      expect(body).not.toMatch(/path\.join\([^)]*name/)
+    }
+    const remove = handlerBody('IPC.worktreesRemove')
+    expect(remove).toContain('removeNamedWorktree(db, argusHome, name')
+    expect(remove).not.toMatch(/path\.join\([^)]*name/)
+  })
+
+  it('worktrees:remove forces only on an explicit true and passes the busy check', () => {
+    const body = handlerBody('IPC.worktreesRemove')
+    expect(body).toContain('force: opts?.force === true')
+    expect(body).toContain('isCaseBusy: caseIsBusy')
+  })
+
+  it('worktrees:for-case validates the slug', () => {
+    expect(handlerBody('IPC.worktreesForCase')).toContain('assertSlug(slug)')
+  })
+})
+
+describe('the boot sweep', () => {
+  it('PLANS before any handler is registered, and removes nothing on the startup path', () => {
+    const plan = indexSrc.indexOf('planWorktreeSweep(db, argusHome)')
+    const run = indexSrc.indexOf('runWorktreeSweep(db, argusHome, worktreeSweep)')
+    const firstHandler = indexSrc.indexOf('ipcMain.handle(', plan)
+    expect(plan).toBeGreaterThan(-1)
+    expect(run).toBeGreaterThan(plan)
+    // The plan is taken where the staging sweep is: before the handlers that could start a
+    // removal of this process, which is what makes a `.trash-*` directory debris.
+    expect(plan).toBeGreaterThan(indexSrc.indexOf('sweepStaleStagingDirs(argusHome)'))
+    expect(firstHandler).toBeGreaterThan(plan)
+    // The removal is deferred, never awaited inline.
+    const between = indexSrc.slice(plan, run)
+    expect(between).toContain('setTimeout(')
+    expect(indexSrc.slice(run, run + 600)).toContain('.unref()')
+  })
+})
+
+describe('the preload bridge', () => {
+  it('exposes the worktrees surface and forwards the remove options', () => {
+    expect(preloadSrc).toContain('invoke(IPC.worktreesList)')
+    expect(preloadSrc).toContain('invoke(IPC.worktreesForCase, slug)')
+    expect(preloadSrc).toContain('invoke(IPC.worktreesSize, name)')
+    expect(preloadSrc).toContain('invoke(IPC.worktreesRemove, name, opts)')
+    expect(preloadSrc).toContain('invoke(IPC.worktreesReveal, name)')
+  })
+})
