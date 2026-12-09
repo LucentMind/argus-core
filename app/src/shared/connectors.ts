@@ -10,7 +10,12 @@ export const RESERVED_INSTANCE_IDS = ['argus'] as const
 const discoveredToolSchema = z.looseObject({
   name: z.string(),
   description: z.string().optional(),
-  risk: z.enum(RISK_LEVELS)
+  risk: z.enum(RISK_LEVELS),
+  /** The server's `annotations.destructiveHint`, kept only when it is literally `true`. A hint
+   *  can only RAISE a tool's risk (see `connectorToolRisk`), so absent and `false` mean the same
+   *  thing: entries cached before this field existed fall back to the name convention. A boolean,
+   *  not `literal(true)`, so a hand-edited `false` cannot fail the whole registry parse. */
+  destructiveHint: z.boolean().optional()
 })
 export type DiscoveredTool = z.infer<typeof discoveredToolSchema>
 
@@ -105,6 +110,39 @@ export function classifyToolName(name: string): RiskLevel {
   if (LOW_WORDS.has(head)) return 'low'
   if (MEDIUM_WORDS.has(head)) return 'medium'
   return 'medium'
+}
+
+/**
+ * A connector tool's effective risk: the user's `tool-risk.json` override, else HIGH when the
+ * server marked the tool `destructiveHint: true`, else the name convention.
+ *
+ * Annotations come from the MCP server and are untrusted, so they only ever RAISE: a
+ * `readOnlyHint` is ignored, and a destructive hint lifts the floor to HIGH but cannot pull a
+ * name-convention HIGH down. The user's override still wins either way — it is the one place a
+ * person said what this tool is.
+ */
+export function connectorToolRisk(
+  name: string,
+  override: RiskLevel | undefined,
+  destructiveHint: boolean
+): RiskLevel {
+  if (override) return override
+  return destructiveHint ? 'high' : classifyToolName(name)
+}
+
+/**
+ * `<instanceId>/<toolName>` for every tool whose last discovery carried `destructiveHint: true`.
+ * The permission gate reads this per decision. A connector never probed contributes nothing, so
+ * its tools keep the name convention as their floor.
+ */
+export function destructiveToolKeys(map: ConnectorMap): Set<string> {
+  const keys = new Set<string>()
+  for (const [id, inst] of Object.entries(map)) {
+    for (const t of inst.lastDiscovered?.tools ?? []) {
+      if (t.destructiveHint === true) keys.add(`${id}/${t.name}`)
+    }
+  }
+  return keys
 }
 
 // --- $secret references ------------------------------------------------------

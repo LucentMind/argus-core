@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { ConnectorRegistry } from '../connectors'
 import { SecretStore, type SecretCrypto } from '../secrets'
 import { McpService, fingerprintServers } from '../mcp'
+import { destructiveToolKeys } from '../../../shared/connectors'
 import { ProcessLabels } from '../diagnostics/processLabels'
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/fixture-mcp.mjs', import.meta.url))
@@ -90,6 +91,32 @@ describe('McpService discovery against the fixture stdio server', () => {
     const svc = new McpService({ registry, secrets, toolRisk: () => ({ 'fix/frobnicate': 'low' }) })
     const r = await svc.probe('fix')
     expect(r.tools!.find((t) => t.name === 'frobnicate')!.risk).toBe('low')
+  }, 30000)
+
+  it('a destructiveHint: true annotation raises the discovered risk and is persisted', async () => {
+    registry.patch({
+      fix: {
+        kind: 'stdio',
+        config: { command: process.execPath, args: [FIXTURE], env: { FIXTURE_ANNOTATED: '1' } }
+      }
+    })
+    const svc = new McpService({ registry, secrets, toolRisk: () => ({ 'fix/get_report': 'low' }) })
+    const r = await svc.probe('fix')
+    expect(r.ok).toBe(true)
+    const byName = Object.fromEntries(r.tools!.map((t) => [t.name, t]))
+    expect(byName.do_thing).toMatchObject({ risk: 'high', destructiveHint: true })
+    // the user's override wins at discovery too; the hint is still recorded
+    expect(byName.get_report).toMatchObject({ risk: 'low', destructiveHint: true })
+    // readOnlyHint / destructiveHint: false never lower a name-convention HIGH
+    expect(byName.remove_cache.risk).toBe('high')
+    expect(byName.remove_cache.destructiveHint).toBeUndefined()
+    // persisted: what the permission gate reads (index.ts → destructiveToolKeys)
+    const reloaded = new ConnectorRegistry(argusHome)
+    expect([...destructiveToolKeys(reloaded.get())].sort()).toEqual([
+      'fix/do_thing',
+      'fix/get_report'
+    ])
+    reloaded.close()
   }, 30000)
 
   it('$secret env refs are resolved into the child process; missing secret refuses the probe', async () => {

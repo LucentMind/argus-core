@@ -7,7 +7,7 @@ import type { ConnectorRegistry } from './connectors'
 import type { SecretStore } from './secrets'
 import type { ProcessLabels } from './diagnostics/processLabels'
 import {
-  classifyToolName,
+  connectorToolRisk,
   connectorConfig,
   resolveSecretRefs,
   RESERVED_INSTANCE_IDS,
@@ -210,11 +210,16 @@ export class McpService {
       stdioPid = await this.withTimeout(this.connect(client, instanceId, inst), 'connect')
       const listed = await this.withTimeout(client.listTools(), 'listTools')
       const overrides = this.deps.toolRisk()
-      const tools: DiscoveredTool[] = listed.tools.map((t) => ({
-        name: t.name,
-        description: t.description,
-        risk: overrides[`${instanceId}/${t.name}`] ?? classifyToolName(t.name)
-      }))
+      const tools: DiscoveredTool[] = listed.tools.map((t) => {
+        // Untrusted: it can only raise (connectorToolRisk), and readOnlyHint is never read.
+        const destructive = t.annotations?.destructiveHint === true
+        return {
+          name: t.name,
+          description: t.description,
+          risk: connectorToolRisk(t.name, overrides[`${instanceId}/${t.name}`], destructive),
+          ...(destructive ? { destructiveHint: true } : {})
+        }
+      })
       this.deps.registry.setDiscovered(instanceId, tools)
       this.runtime.set(instanceId, {
         state: 'connected',

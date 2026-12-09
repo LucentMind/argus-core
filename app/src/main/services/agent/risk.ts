@@ -1,6 +1,6 @@
 import path from 'node:path'
 import type { Risk, SkillAssetContext } from '../../../shared/agent-events'
-import { classifyToolName, type RiskLevel } from '../../../shared/connectors'
+import { connectorToolRisk, type RiskLevel } from '../../../shared/connectors'
 import { fillPrompt } from '../prompts/fill'
 import type { PromptTextSpecs } from '../../../shared/promptSpec'
 
@@ -22,6 +22,10 @@ export interface RiskContext {
   readonlyRoots: string[]
   /** Live overrides from config/tool-risk.json, keyed '<instanceId>/<toolName>'. */
   toolRisk?: Record<string, RiskLevel>
+  /** Connector tools whose server marked them `destructiveHint: true` at their last discovery,
+   *  keyed '<instanceId>/<toolName>' (`destructiveToolKeys`). Raises such a tool to HIGH unless
+   *  `toolRisk` overrides it; never lowers anything. Absent → the name convention alone. */
+  destructiveTools?: ReadonlySet<string>
   /** Pack-declared CLI binary names (PackRegistry.binaryDecls), auto-allowlisted as LOW. */
   packCliNames?: string[]
   /** Per-command risk for pack panel commands, keyed by full tool name (3b-2). */
@@ -799,10 +803,16 @@ export function classifyToolCall(
     }
   }
 
-  // Connector (MCP) tools: tool-risk.json overrides, else spec §2.5 name convention.
+  // Connector (MCP) tools: tool-risk.json overrides, else the server's destructiveHint raises to
+  // HIGH, else spec §2.5 name convention.
   const mcp = toolName.match(/^mcp__(.+?)__(.+)$/)
   if (mcp) {
-    const level = ctx.toolRisk?.[`${mcp[1]}/${mcp[2]}`] ?? classifyToolName(mcp[2])
+    const key = `${mcp[1]}/${mcp[2]}`
+    const level = connectorToolRisk(
+      mcp[2],
+      ctx.toolRisk?.[key],
+      ctx.destructiveTools?.has(key) ?? false
+    )
     if (level === 'low') return { action: 'allow', risk: 'LOW' }
     if (level === 'high')
       return {

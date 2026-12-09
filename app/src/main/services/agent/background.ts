@@ -69,6 +69,10 @@ export interface BackgroundTurnDeps {
   agentAccess?: () => AgentAccess
   /** Live tool-risk overrides; consulted per classification. */
   toolRisk?: () => Record<string, RiskLevel>
+  /** Live destructive-annotated connector tools; consulted per classification. Inert today for
+   *  the same reason `toolRisk` is (no connector servers in a background session), and passed so
+   *  that stops being true safely: without it a LOW-named destructive tool would be ALLOWED. */
+  destructiveTools?: () => ReadonlySet<string>
   /** Known-defects corpus for `search_known_defects`. Absent = the tool's no-sources fallback —
    *  see the SESSION-SHAPE DEPS note above. */
   defectCorpus?: NativeToolDeps['defectCorpus']
@@ -247,6 +251,7 @@ export function runBackgroundTurn(
       packCliNames: deps.packCliNames,
       agentAccess: deps.agentAccess,
       toolRisk: deps.toolRisk,
+      destructiveTools: deps.destructiveTools,
       defectCorpus: deps.defectCorpus,
       githubWatermark: deps.githubWatermark ?? (() => ({ enabled: false, text: '' })),
       // Spread, not assigned: an ordinary background turn must carry NO thunk, because presence

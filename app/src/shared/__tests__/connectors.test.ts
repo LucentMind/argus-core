@@ -3,6 +3,8 @@ import {
   connectorsSchema,
   connectorConfig,
   classifyToolName,
+  connectorToolRisk,
+  destructiveToolKeys,
   isSecretRef,
   collectSecretRefs,
   resolveSecretRefs,
@@ -85,6 +87,57 @@ describe('classifyToolName (spec 2.5 conventions)', () => {
     ['execute_destructive', 'medium'] // exact-name match only: not a widened verb
   ])('%s → %s', (name, expected) => {
     expect(classifyToolName(name)).toBe(expected)
+  })
+})
+
+describe('connectorToolRisk (server destructiveHint raises, never lowers)', () => {
+  it('a destructive hint raises a neutrally named tool to HIGH', () => {
+    expect(connectorToolRisk('doThing', undefined, false)).toBe('medium')
+    expect(connectorToolRisk('doThing', undefined, true)).toBe('high')
+  })
+
+  it('a destructive hint raises a LOW-named tool to HIGH', () => {
+    expect(connectorToolRisk('getReport', undefined, true)).toBe('high')
+  })
+
+  it('no hint leaves a name-convention HIGH alone', () => {
+    expect(connectorToolRisk('deleteThing', undefined, false)).toBe('high')
+  })
+
+  it("the user's override wins over the hint, in both directions", () => {
+    expect(connectorToolRisk('doThing', 'low', true)).toBe('low')
+    expect(connectorToolRisk('getReport', 'high', false)).toBe('high')
+  })
+})
+
+describe('destructiveToolKeys', () => {
+  it('collects instance/tool for tools discovered with destructiveHint: true only', () => {
+    const map = connectorsSchema.parse({
+      acme: {
+        kind: 'http',
+        lastDiscovered: {
+          at: '2026-12-09T00:00:00.000Z',
+          tools: [
+            { name: 'doThing', risk: 'high', destructiveHint: true },
+            { name: 'getReport', risk: 'low', destructiveHint: false },
+            { name: 'listThings', risk: 'low' }
+          ]
+        }
+      },
+      // never probed: contributes nothing, so its tools keep the name convention
+      other: { kind: 'stdio' }
+    })
+    expect([...destructiveToolKeys(map)]).toEqual(['acme/doThing'])
+  })
+
+  it('a persisted destructiveHint: false still parses (it does not fail the registry)', () => {
+    const r = connectorsSchema.safeParse({
+      acme: {
+        kind: 'http',
+        lastDiscovered: { at: 'x', tools: [{ name: 't', risk: 'low', destructiveHint: false }] }
+      }
+    })
+    expect(r.success).toBe(true)
   })
 })
 

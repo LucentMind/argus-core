@@ -94,6 +94,8 @@ export interface AgentServiceDeps {
   agentSettings?: () => AgentSettings
   /** Live tool-risk overrides threaded into every session (consulted per call). */
   toolRisk?: () => Record<string, RiskLevel>
+  /** Live destructive-annotated connector tools threaded into every session (consulted per call). */
+  destructiveTools?: () => ReadonlySet<string>
   /** Composed fresh on every getOrCreate (spec §1) — never latched, never memoized. */
   composeMcp?: () => Promise<ComposedMcp>
   /** Fired when a turn fails auth-shaped; index.ts calls authCache.onAuthFailure() to clear and broadcast. */
@@ -381,6 +383,7 @@ export class AgentService {
       driver,
       resumeCursor: cursor,
       toolRisk: this.deps.toolRisk,
+      destructiveTools: this.deps.destructiveTools,
       agentAccess: this.deps.agentAccess,
       extraMcpServers: mcp?.servers,
       mcpSkipped: mcp?.skipped,
