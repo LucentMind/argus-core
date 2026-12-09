@@ -133,3 +133,64 @@ export function fakeRovo(handlers: Record<string, Handler>): {
   }
   return { factory, calls, stats: () => ({ opened, closed }) }
 }
+
+/** listJiraIssueComments pages. `updated` appears only on an edited comment (spec §8.1). */
+export const COMMENT_PAGES = [
+  {
+    startAt: 0,
+    maxResults: 1,
+    total: 2,
+    isLast: false,
+    appliedContentFormat: 'markdown',
+    comments: [
+      {
+        id: '10000',
+        author: USER,
+        body: 'Reproduced on **1.1.0**.',
+        created: '2026-12-09T15:19+0100'
+      }
+    ]
+  },
+  {
+    startAt: 1,
+    maxResults: 1,
+    total: 2,
+    isLast: true,
+    appliedContentFormat: 'markdown',
+    comments: [
+      {
+        id: '10001',
+        author: USER,
+        body: 'Suspect the state machine (edited)',
+        created: '2026-12-09T15:19+0100',
+        updated: '2026-12-09T17:23+0100'
+      }
+    ]
+  }
+]
+
+export const SEARCH_PAGES = [
+  {
+    nextPageToken: 'tok-page-2',
+    isLast: false,
+    appliedContentFormat: 'markdown',
+    issues: [
+      {
+        id: '1',
+        key: 'NAV-1',
+        fields: { created: '2026-12-09T15:14+0100', updated: '2026-12-09T15:14+0100' }
+      }
+    ]
+  },
+  {
+    isLast: true,
+    appliedContentFormat: 'markdown',
+    issues: [
+      {
+        id: '2',
+        key: 'NAV-2',
+        fields: { created: '2026-12-09T15:15+0100', updated: '2026-12-09T15:16+0100' }
+      }
+    ]
+  }
+]

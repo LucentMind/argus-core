@@ -532,6 +532,10 @@ describe('jiraDate', () => {
     expect(jiraDate('2026-08-01T10:15:42.123Z')).toBe('2026-08-01 10:15')
   })
 
+  it('accepts the Rovo v2 minute-precision form', () => {
+    expect(jiraDate('2026-12-09T15:19+0100')).toBe('2026-12-09 15:19')
+  })
+
   it('drops seconds entirely, which is why the cursor boundary must be inclusive', () => {
     // Two tickets at :30 and :59 seconds past the same minute format identically here. If the
     // caller used a strict `>` cursor comparison, the second of the two would never be seen

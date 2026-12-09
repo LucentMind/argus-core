@@ -9,7 +9,9 @@ import {
   LINK_TYPES,
   MCP_AUTH,
   fakeRovo,
-  protocolError
+  protocolError,
+  COMMENT_PAGES,
+  SEARCH_PAGES
 } from './fixtures/rovoV2'
 
 const noFetch = (async () => {
@@ -201,5 +203,109 @@ describe('AtlassianClient over Rovo MCP: link types, probe, site url', () => {
       })
     })
     await expect(client.getIssue('NAV-7')).rejects.toMatchObject({ code: 'not-configured' })
+  })
+})
+
+describe('AtlassianClient over Rovo MCP: comments and search', () => {
+  it('getComments pages through isLast in one session, markdown bodies, updated falls back to created', async () => {
+    const { client, rovo } = mcpClient({
+      listJiraIssueComments: (a) => COMMENT_PAGES[Number(a.startAt) === 0 ? 0 : 1]
+    })
+    expect(await client.getComments('NAV-7')).toEqual([
+      {
+        id: '10000',
+        author: 'Test User',
+        created: '2026-12-09T15:19+0100',
+        updated: '2026-12-09T15:19+0100',
+        bodyMarkdown: 'Reproduced on **1.1.0**.'
+      },
+      {
+        id: '10001',
+        author: 'Test User',
+        created: '2026-12-09T15:19+0100',
+        updated: '2026-12-09T17:23+0100',
+        bodyMarkdown: 'Suspect the state machine (edited)'
+      }
+    ])
+    const commentCalls = rovo.calls.filter((c) => c.name === 'listJiraIssueComments')
+    expect(commentCalls.map((c) => c.args)).toEqual([
+      {
+        cloudId: CLOUD,
+        issueIdOrKey: 'NAV-7',
+        orderBy: 'created',
+        startAt: 0,
+        maxResults: 50,
+        responseContentFormat: 'markdown',
+        view: 'full'
+      },
+      {
+        cloudId: CLOUD,
+        issueIdOrKey: 'NAV-7',
+        orderBy: 'created',
+        startAt: 1,
+        maxResults: 50,
+        responseContentFormat: 'markdown',
+        view: 'full'
+      }
+    ])
+    expect(rovo.stats().opened).toBe(1)
+  })
+
+  it('getComments stops on an empty page even if isLast is missing', async () => {
+    const { client } = mcpClient({
+      listJiraIssueComments: () => ({ startAt: 0, total: 5, comments: [] })
+    })
+    expect(await client.getComments('NAV-7')).toEqual([])
+  })
+
+  it('searchIssues sends jql + created/updated and maps nextPageToken/isLast', async () => {
+    const { client, rovo } = mcpClient({
+      searchJiraIssuesUsingJql: (a) => (a.nextPageToken ? SEARCH_PAGES[1] : SEARCH_PAGES[0])
+    })
+    const p1 = await client.searchIssues('project = NAV ORDER BY created ASC', { maxResults: 1 })
+    expect(p1).toEqual({
+      issues: [
+        { key: 'NAV-1', created: '2026-12-09T15:14+0100', updated: '2026-12-09T15:14+0100' }
+      ],
+      nextPageToken: 'tok-page-2'
+    })
+    const p2 = await client.searchIssues('project = NAV ORDER BY created ASC', {
+      maxResults: 1,
+      pageToken: p1.nextPageToken!
+    })
+    expect(p2.nextPageToken).toBeNull()
+    expect(
+      rovo.calls.filter((c) => c.name === 'searchJiraIssuesUsingJql').map((c) => c.args)
+    ).toEqual([
+      {
+        cloudId: CLOUD,
+        jql: 'project = NAV ORDER BY created ASC',
+        maxResults: 1,
+        fields: ['created', 'updated']
+      },
+      {
+        cloudId: CLOUD,
+        jql: 'project = NAV ORDER BY created ASC',
+        maxResults: 1,
+        fields: ['created', 'updated'],
+        nextPageToken: 'tok-page-2'
+      }
+    ])
+  })
+
+  it('searchIssues reports null when isLast is true even if a token is present', async () => {
+    const { client } = mcpClient({
+      searchJiraIssuesUsingJql: () => ({ ...SEARCH_PAGES[1], nextPageToken: 'stale' })
+    })
+    expect((await client.searchIssues('x', {})).nextPageToken).toBeNull()
+  })
+
+  it('searchIssues keeps a fields-less issue as empty cursor values, like REST', async () => {
+    const { client } = mcpClient({
+      searchJiraIssuesUsingJql: () => ({ isLast: true, issues: [{ key: 'NAV-3' }] })
+    })
+    expect((await client.searchIssues('x', {})).issues).toEqual([
+      { key: 'NAV-3', created: '', updated: '' }
+    ])
   })
 })
