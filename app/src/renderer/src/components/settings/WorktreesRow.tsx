@@ -18,6 +18,12 @@ const STATE_LABEL: Record<WorktreeListItem['state'], string> = {
   unknown: 'repository not found'
 }
 
+/** A row's size: a number, "—" once it settled without one, "…" while it is still measured. */
+function sizeCell(size: number | null | undefined): string {
+  if (typeof size === 'number') return formatMb(size)
+  return size === null ? '—' : '…'
+}
+
 /**
  * Settings → General → "Repository checkouts".
  *
@@ -65,7 +71,11 @@ export function WorktreesRow(): React.JSX.Element {
 
   const count = items?.length ?? 0
   const attention = (items ?? []).filter((i) => i.state !== 'clean').length
-  const allSized = items !== null && items.every((i) => typeof sizes[i.name] === 'number')
+  const attentionText = `${attention} ${attention === 1 ? 'needs' : 'need'} attention`
+  // A row is settled once its size call answered, with a number or with null (unreadable).
+  // `undefined` is the only "still measuring".
+  const allSettled = items !== null && items.every((i) => sizes[i.name] !== undefined)
+  // The total of the rows that have a number: an unreadable size must not hide the rest.
   const total = (items ?? []).reduce((sum, i) => sum + (sizes[i.name] ?? 0), 0)
   const summary =
     items === null
@@ -74,10 +84,8 @@ export function WorktreesRow(): React.JSX.Element {
         ? 'None'
         : [
             `${count} ${count === 1 ? 'checkout' : 'checkouts'}`,
-            ...(allSized ? [formatMb(total)] : []),
-            ...(attention > 0
-              ? [`${attention} ${attention === 1 ? 'needs' : 'need'} attention`]
-              : [])
+            ...(allSettled ? [formatMb(total)] : []),
+            ...(attention > 0 ? [attentionText] : [])
           ].join(', ')
 
   async function remove(item: WorktreeListItem): Promise<void> {
@@ -108,7 +116,7 @@ export function WorktreesRow(): React.JSX.Element {
       <SettingRow
         label="Repository checkouts"
         description={`Working copies Argus made for cases, under worktrees in the data root. ${summary}`}
-        badge={attention > 0 ? <Chip tone="neutral">{attention} need attention</Chip> : undefined}
+        badge={attention > 0 ? <Chip tone="neutral">{attentionText}</Chip> : undefined}
       >
         <Btn disabled={count === 0} onClick={() => setOpen(true)}>
           Manage
@@ -148,9 +156,7 @@ export function WorktreesRow(): React.JSX.Element {
                     <td className={`py-1.5 ${item.state === 'clean' ? 'text-dim' : 'text-danger'}`}>
                       {item.busy ? 'in use' : STATE_LABEL[item.state]}
                     </td>
-                    <td className="py-1.5 text-right text-dim">
-                      {typeof sizes[item.name] === 'number' ? formatMb(sizes[item.name]!) : '…'}
-                    </td>
+                    <td className="py-1.5 text-right text-dim">{sizeCell(sizes[item.name])}</td>
                     <td className="py-1.5">
                       <span className="flex justify-end gap-1">
                         <IconBtn

@@ -62,6 +62,38 @@ describe('WorktreesRow', () => {
     expect(screen.getByText(/3 checkouts, 1 needs attention/)).toBeInTheDocument()
   })
 
+  it('the attention chip agrees in number with what it counts', async () => {
+    render(<WorktreesRow />)
+    expect(await screen.findByText('1 needs attention')).toBeInTheDocument()
+  })
+
+  it('the attention chip says "need" for more than one', async () => {
+    listMock.mockResolvedValue([
+      ...ITEMS,
+      { name: 'widget-NAV-4', caseSlugs: ['NAV-4'], state: 'local-commits', busy: false }
+    ])
+    render(<WorktreesRow />)
+    expect(await screen.findByText('2 need attention')).toBeInTheDocument()
+  })
+
+  it('a size that could not be read shows a dash, and the total of the rest still appears', async () => {
+    ;(window.argus.worktrees as unknown as { size: unknown }).size = vi.fn(async (name: string) => {
+      if (name === 'widget-NAV-1') return 10 * MB
+      if (name === 'widget-NAV-2-pr3') return null
+      throw new Error('walk failed')
+    })
+    render(<WorktreesRow />)
+    expect(await screen.findByText(/3 checkouts, 10\.0 MB, 1 needs attention/)).toBeInTheDocument()
+
+    const dialog = await openList()
+    const row = (name: string): HTMLElement =>
+      within(dialog).getByText(name).closest('tr') as HTMLElement
+    expect(row('widget-NAV-1')).toHaveTextContent('10.0 MB')
+    expect(row('widget-NAV-2-pr3')).toHaveTextContent('—')
+    expect(row('widget-NAV-3')).toHaveTextContent('—')
+    expect(row('widget-NAV-3')).not.toHaveTextContent('…')
+  })
+
   it('says None and disables Manage when there is nothing to manage', async () => {
     listMock.mockResolvedValue([])
     render(<WorktreesRow />)
