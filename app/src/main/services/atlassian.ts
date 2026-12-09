@@ -1,6 +1,8 @@
 // Jira Cloud REST client — UI-native flows only (New Case / Refresh / Health).
 // The agent never calls this; its Jira access is the Rovo MCP connector.
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import {
@@ -28,6 +30,7 @@ import {
   pickResource,
   assertMediaUrl,
   scrubUrl,
+  parseMediaUploadCommand,
   type RovoCallResult,
   type RovoResource,
   type RovoSession,
@@ -864,6 +867,8 @@ export class AtlassianClient {
     filename: string,
     content: string
   ): Promise<{ id: string; filename: string }> {
+    const auth = this.creds()
+    if (auth.transport === 'mcp') return this.uploadViaRovo(key, filename, content, auth.instanceId)
     const form = new FormData()
     form.append('file', new Blob([content], { type: 'text/markdown' }), filename)
     const res = await this.request(`/rest/api/3/issue/${encodeURIComponent(key)}/attachments`, {
@@ -874,12 +879,78 @@ export class AtlassianClient {
     const arr = await this.parseJson<Array<{ id?: unknown; filename?: unknown }>>(res)
     const a = arr[0]
     if (!a)
-      throw new AtlassianError(
-        'http',
-        'Attachment upload returned no records',
-        this.creds().instanceId
-      )
+      throw new AtlassianError('http', 'Attachment upload returned no records', auth.instanceId)
     return { id: String(a.id ?? ''), filename: String(a.filename ?? filename) }
+  }
+
+  /** Two-phase v2 upload (spec §4.4). The bearer phase 1 returns is used for one POST and
+   *  never logged, stored or echoed. */
+  private async uploadViaRovo(
+    key: string,
+    filename: string,
+    content: string,
+    instanceId: string
+  ): Promise<{ id: string; filename: string }> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-rca-'))
+    const filePath = path.join(dir, filename)
+    try {
+      fs.writeFileSync(filePath, content)
+      return await this.withRovo('jira', async (ops) => {
+        const phase1 = await ops.write<{ uploadCommand?: unknown }>('uploadAttachmentToJiraIssue', {
+          issueIdOrKey: key,
+          filePath
+        })
+        const target =
+          typeof phase1.uploadCommand === 'string'
+            ? parseMediaUploadCommand(phase1.uploadCommand)
+            : null
+        if (!target)
+          throw new AtlassianError(
+            'http',
+            'Atlassian changed its attachment upload format — choose Confluence as the RCA tech destination until Argus is updated.',
+            instanceId
+          )
+        let res: Response
+        try {
+          res = await this.fetchImpl(target.url, {
+            method: 'POST',
+            headers: {
+              ...target.headers,
+              Accept: 'application/json',
+              'Content-Type': 'text/markdown'
+            },
+            body: content,
+            signal: AbortSignal.timeout(this.timeoutMs)
+          })
+        } catch (err) {
+          throw new AtlassianError(
+            'network',
+            `Attachment upload failed: ${scrubUrl((err as Error).message, target.url)}`,
+            instanceId
+          )
+        }
+        if (!res.ok)
+          throw new AtlassianError(
+            res.status === 401 || res.status === 403 ? 'auth' : 'http',
+            `Attachment upload returned HTTP ${res.status}`,
+            instanceId
+          )
+        const body = (await res.json().catch(() => ({}))) as { data?: { id?: unknown } }
+        const fileId = body.data?.id
+        if (typeof fileId !== 'string' || !fileId)
+          throw new AtlassianError('http', 'Attachment upload returned no file id', instanceId)
+        const phase2 = await ops.write<{ attachment?: { attachmentId?: unknown } }>(
+          'uploadAttachmentToJiraIssue',
+          { issueIdOrKey: key, fileId }
+        )
+        const attachmentId = phase2.attachment?.attachmentId
+        if (attachmentId == null)
+          throw new AtlassianError('http', 'Attachment upload returned no records', instanceId)
+        return { id: String(attachmentId), filename }
+      })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   }
 
   /** Cheap reachability probe for the Health page. On MCP it always makes a live call (a cached

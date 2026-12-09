@@ -425,3 +425,85 @@ describe('AtlassianClient over Rovo MCP: downloadAttachment', () => {
     expect(fs.existsSync(dest)).toBe(false)
   })
 })
+
+describe('AtlassianClient over Rovo MCP: uploadAttachment', () => {
+  const CMD = (filePath: string): string =>
+    "curl --location 'https://api.media.atlassian.com/file/binary?collection=c1&name=rca-x.md' " +
+    "--header 'Accept: application/json' --header 'Authorization: Bearer BEARER-SECRET' " +
+    `--header 'X-Client-Id: client-1' --data-binary '@${filePath}'`
+
+  it('phase 1 → media POST → phase 2, returns the attachment id, removes the temp file', async () => {
+    let tempPath = ''
+    let tempContent = ''
+    const posts: Array<{ url: string; init: RequestInit }> = []
+    const rovo = fakeRovo({
+      ...base,
+      'executeWrite:uploadAttachmentToJiraIssue': (a) => {
+        if (a.filePath) {
+          tempPath = String(a.filePath)
+          tempContent = fs.readFileSync(tempPath, 'utf8')
+          return { uploadCommand: CMD(tempPath), collection: 'c1', fileName: 'rca-x.md' }
+        }
+        expect(a).toEqual({ issueIdOrKey: 'NAV-7', fileId: 'media-1' })
+        return { message: 'File attached', attachment: { attachmentId: 10002 } }
+      }
+    })
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      posts.push({ url, init })
+      return Response.json({ data: { id: 'media-1', name: 'rca-x.md' } })
+    }) as unknown as typeof fetch
+    const c = new AtlassianClient(MCP_AUTH, fetchImpl, 15000, 60000, () => [], rovo.factory)
+
+    expect(await c.uploadAttachment('NAV-7', 'rca-x.md', '# tech')).toEqual({
+      id: '10002',
+      filename: 'rca-x.md'
+    })
+    expect(path.isAbsolute(tempPath) && path.basename(tempPath)).toBe('rca-x.md')
+    expect(tempContent).toBe('# tech')
+    expect(fs.existsSync(tempPath)).toBe(false)
+    expect(posts).toHaveLength(1)
+    expect(posts[0].url).toBe(
+      'https://api.media.atlassian.com/file/binary?collection=c1&name=rca-x.md'
+    )
+    expect(posts[0].init.method).toBe('POST')
+    expect(posts[0].init.headers).toMatchObject({
+      Authorization: 'Bearer BEARER-SECRET',
+      'X-Client-Id': 'client-1'
+    })
+    expect(rovo.stats()).toEqual({ opened: 1, closed: 1 })
+  })
+
+  it('an unparseable command fails with the workaround message and posts nothing', async () => {
+    let posted = false
+    const rovo = fakeRovo({
+      ...base,
+      'executeWrite:uploadAttachmentToJiraIssue': () => ({ uploadCommand: 'run this somehow' })
+    })
+    const fetchImpl = (async () => {
+      posted = true
+      return Response.json({})
+    }) as unknown as typeof fetch
+    const c = new AtlassianClient(MCP_AUTH, fetchImpl, 15000, 60000, () => [], rovo.factory)
+    await expect(c.uploadAttachment('NAV-7', 'rca-x.md', '# t')).rejects.toMatchObject({
+      code: 'http',
+      message:
+        'Atlassian changed its attachment upload format — choose Confluence as the RCA tech destination until Argus is updated.'
+    })
+    expect(posted).toBe(false)
+  })
+
+  it('a rejected media POST never leaks the bearer', async () => {
+    const rovo = fakeRovo({
+      ...base,
+      'executeWrite:uploadAttachmentToJiraIssue': (a) => ({
+        uploadCommand: CMD(String(a.filePath))
+      })
+    })
+    const fetchImpl = (async () =>
+      new Response('denied', { status: 401 })) as unknown as typeof fetch
+    const c = new AtlassianClient(MCP_AUTH, fetchImpl, 15000, 60000, () => [], rovo.factory)
+    const err = await c.uploadAttachment('NAV-7', 'rca-x.md', '# t').catch((e: Error) => e)
+    expect(err).toMatchObject({ code: 'auth' })
+    expect((err as Error).message).not.toContain('BEARER-SECRET')
+  })
+})

@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { readRovo, pickResource, cursorFromNext, assertMediaUrl, scrubUrl } from '../atlassianMcp'
+import {
+  readRovo,
+  pickResource,
+  cursorFromNext,
+  assertMediaUrl,
+  scrubUrl,
+  parseMediaUploadCommand
+} from '../atlassianMcp'
 import { AtlassianError } from '../atlassianError'
 
 const ok = (data: unknown): { text: string; isError: boolean } => ({
@@ -170,5 +177,44 @@ describe('scrubUrl', () => {
   it('replaces every occurrence of the URL', () => {
     const u = 'https://api.media.atlassian.com/f?token=SECRET'
     expect(scrubUrl(`failed ${u} and ${u}`, u)).toBe('failed <download link> and <download link>')
+  })
+})
+
+describe('parseMediaUploadCommand', () => {
+  // The captured phase-1 command, bearer and ids replaced.
+  const CAPTURED =
+    "curl --location 'https://api.media.atlassian.com/file/binary?collection=upload-user-collection-1&name=rca-x.md' " +
+    "--header 'Accept: application/json' --header 'Authorization: Bearer BEARER-SECRET' " +
+    "--header 'X-Client-Id: client-1' --data-binary '@C:/tmp/argus-rca-abc/rca-x.md'"
+
+  it('parses the captured form', () => {
+    expect(parseMediaUploadCommand(CAPTURED)).toEqual({
+      url: 'https://api.media.atlassian.com/file/binary?collection=upload-user-collection-1&name=rca-x.md',
+      headers: { Authorization: 'Bearer BEARER-SECRET', 'X-Client-Id': 'client-1' }
+    })
+  })
+
+  it('parses reordered headers and -H', () => {
+    const cmd =
+      "curl -H 'X-Client-Id: client-1' --data-binary '@/tmp/f.md' -H 'Authorization: Bearer B' " +
+      "--location 'https://api.media.atlassian.com/file/binary?collection=c'"
+    expect(parseMediaUploadCommand(cmd)?.headers).toEqual({
+      Authorization: 'Bearer B',
+      'X-Client-Id': 'client-1'
+    })
+  })
+
+  it('refuses a non-media host, http, a missing header, or two URLs', () => {
+    const swap = (from: string, to: string): string => CAPTURED.replace(from, to)
+    expect(parseMediaUploadCommand(swap('api.media.atlassian.com', 'evil.example'))).toBeNull()
+    expect(parseMediaUploadCommand(swap('https://api.media', 'http://api.media'))).toBeNull()
+    expect(parseMediaUploadCommand(swap("--header 'X-Client-Id: client-1' ", ''))).toBeNull()
+    expect(
+      parseMediaUploadCommand(swap("--header 'Authorization: Bearer BEARER-SECRET' ", ''))
+    ).toBeNull()
+    expect(
+      parseMediaUploadCommand(`${CAPTURED} 'https://api.media.atlassian.com/file/binary?x=2'`)
+    ).toBeNull()
+    expect(parseMediaUploadCommand('something else entirely')).toBeNull()
   })
 })

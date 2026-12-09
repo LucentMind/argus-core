@@ -137,3 +137,48 @@ export function assertMediaUrl(raw: unknown, instanceId?: string): URL {
 export function scrubUrl(message: string, url: string): string {
   return message.split(url).join('<download link>')
 }
+
+/**
+ * Phase 1 of uploadAttachmentToJiraIssue returns a curl command string, not structured fields
+ * (captured 2026-12-09). Argus never runs it: it takes the one media URL and the two headers
+ * and POSTs the bytes itself. Strict on purpose: anything unexpected → null, and the caller
+ * fails that one RCA step with a workaround instead of guessing.
+ */
+export function parseMediaUploadCommand(
+  cmd: string
+): { url: string; headers: { Authorization: string; 'X-Client-Id': string } } | null {
+  const tokens: Array<{ flag: string } | { value: string }> = [
+    ...cmd.matchAll(/(--?[A-Za-z][\w-]*)|'([^']*)'/g)
+  ].map((m) => (m[1] !== undefined ? { flag: m[1] } : { value: m[2] }))
+  const urls: string[] = []
+  const headers: Record<string, string> = {}
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]
+    if ('flag' in t) {
+      const next = tokens[i + 1]
+      if ((t.flag === '--header' || t.flag === '-H') && next && 'value' in next) {
+        const sep = next.value.indexOf(':')
+        if (sep > 0)
+          headers[next.value.slice(0, sep).trim().toLowerCase()] = next.value.slice(sep + 1).trim()
+        i++
+      } else if (t.flag === '--data-binary' && next && 'value' in next) {
+        i++
+      }
+      continue
+    }
+    urls.push(t.value)
+  }
+  if (urls.length !== 1) return null
+  let u: URL
+  try {
+    u = new URL(urls[0])
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'https:' || u.hostname !== 'api.media.atlassian.com') return null
+  if (u.pathname !== '/file/binary') return null
+  const auth = headers['authorization']
+  const client = headers['x-client-id']
+  if (!auth?.startsWith('Bearer ') || !client) return null
+  return { url: u.href, headers: { Authorization: auth, 'X-Client-Id': client } }
+}
