@@ -9,14 +9,17 @@ import { __resetEscapeLayersForTest } from '../../lib/escapeLayer'
 afterEach(() => __resetEscapeLayersForTest())
 
 let archiveSizeMock: ReturnType<typeof vi.fn>
+let forCaseMock: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
   archiveSizeMock = vi.fn()
   // 412.0 MB exactly, so the assertions below name a number a human would read off the dialog
   // rather than a rounding artefact.
   archiveSizeMock.mockResolvedValue(431_984_640)
+  forCaseMock = vi.fn(async () => [])
   window.argus = {
-    cases: { delete: vi.fn(async () => undefined), archiveSize: archiveSizeMock }
+    cases: { delete: vi.fn(async () => undefined), archiveSize: archiveSizeMock },
+    worktrees: { forCase: forCaseMock }
   } as never
 })
 
@@ -227,5 +230,44 @@ describe('DeleteCaseDialog: what the delete actually destroys', () => {
     await type('C-1')
     await userEvent.keyboard('{Enter}')
     expect(window.argus.cases.delete).toHaveBeenCalledWith('C-1', { deleteArchive: false })
+  })
+})
+
+describe('DeleteCaseDialog: repository checkouts', () => {
+  const item = (name: string, state: string): unknown => ({
+    name,
+    caseSlugs: ['C-1'],
+    state,
+    busy: false
+  })
+
+  it('says nothing about checkouts when the case has none', async () => {
+    render(<DeleteCaseDialog slug="C-1" onCancel={vi.fn()} onDeleted={vi.fn()} />)
+    await waitFor(() => expect(forCaseMock).toHaveBeenCalledWith('C-1'))
+    expect(screen.queryByText(/repository checkout/)).not.toBeInTheDocument()
+  })
+
+  it('counts clean checkouts without alarm', async () => {
+    forCaseMock.mockResolvedValue([item('widget-C-1', 'clean'), item('widget-C-1-pr3', 'clean')])
+    render(<DeleteCaseDialog slug="C-1" onCancel={vi.fn()} onDeleted={vi.fn()} />)
+    expect(await screen.findByText('Also removes 2 repository checkouts.')).toBeInTheDocument()
+    expect(screen.queryByText(/will be discarded/)).not.toBeInTheDocument()
+  })
+
+  it('names each checkout that holds work, and what will be discarded', async () => {
+    forCaseMock.mockResolvedValue([item('widget-C-1', 'clean'), item('widget-C-1-pr3', 'dirty')])
+    render(<DeleteCaseDialog slug="C-1" onCancel={vi.fn()} onDeleted={vi.fn()} />)
+    const warning = await screen.findByText(/will be discarded/)
+    expect(warning).toHaveTextContent('widget-C-1-pr3 has uncommitted changes')
+    expect(warning).not.toHaveTextContent('widget-C-1 has')
+  })
+
+  it('still deletes when the checkouts cannot be read', async () => {
+    forCaseMock.mockRejectedValue(new Error('nope'))
+    const onDeleted = vi.fn()
+    render(<DeleteCaseDialog slug="C-1" onCancel={vi.fn()} onDeleted={onDeleted} />)
+    await userEvent.type(screen.getByLabelText('Confirm slug'), 'C-1')
+    await userEvent.click(screen.getByRole('button', { name: 'Delete case' }))
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1))
   })
 })

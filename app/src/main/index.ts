@@ -259,6 +259,7 @@ import { linkPrForCase, unlinkPrForCase } from './services/prLink'
 import {
   caseWorktrees,
   describeWorktrees,
+  discardDeletedCaseWorktrees,
   findWorktree,
   listWorktrees,
   planWorktreeSweep,
@@ -3302,6 +3303,9 @@ function registerIpc(): void {
     // archive bundle nobody asked about. deleteCase also REFUSES a case that is currently frozen
     // (mid-archive); that throw travels back through this handler's rejection to the delete
     // dialog's existing catch, which is where the user is already shown why a delete failed.
+    // Read BEFORE deleteCase: afterwards no row says what this case owned, and the same
+    // directories would read as orphans, which only ever leave when clean.
+    const ownedWorktrees = caseWorktrees(db, argusHome, slug)
     deleteCase(db, argusHome, slug, opts ?? {})
     panelHost?.closeCase(slug)
     externalAppHost?.closeCase(slug)
@@ -3309,6 +3313,11 @@ function registerIpc(): void {
     // only the window that opened it, and a second window showing this case must stop offering
     // it. See IPC.casesChanged.
     broadcast(IPC.casesChanged, slug)
+    // LAST, once the sessions are stopped and the panels and external apps closed, so nothing of
+    // the app's own still holds a tree. Forced: nothing owns these checkouts any more, and the
+    // dialog named the ones that held work before the user confirmed. Never throws; a checkout
+    // that would not leave is recorded in the audit and becomes an orphan for the boot sweep.
+    await discardDeletedCaseWorktrees(db, argusHome, slug, ownedWorktrees)
   })
 
   // — archive / restore (a case's bulk moves to a verified bundle; its knowledge stays live) —
