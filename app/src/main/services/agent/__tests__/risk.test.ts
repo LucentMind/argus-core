@@ -464,6 +464,34 @@ describe('MCP connector tools (spec 2.5)', () => {
     })
   })
 
+  it('Rovo v2 executeWrite is HIGH with no session grant; executeRead stays MEDIUM', () => {
+    // v2 routes deferred operations through generic dispatchers, so a transition or delete
+    // arrives as executeWrite {cloudId, name, inputs}. It must gate like v1's named
+    // destructive tools: HIGH, and never a session grant that silently covers later writes.
+    expect(
+      classifyToolCall(
+        'mcp__rovo__executeWrite',
+        { cloudId: 'c', name: 'transitionJiraIssue', inputs: {} },
+        ctx
+      )
+    ).toMatchObject({ action: 'ask', risk: 'HIGH', grantKey: null })
+    expect(classifyToolCall('mcp__rovo__executeRead', {}, ctx)).toMatchObject({
+      action: 'ask',
+      risk: 'MEDIUM'
+    })
+    // A user override still wins, as for every other connector tool.
+    expect(
+      classifyToolCall(
+        'mcp__rovo__executeWrite',
+        {},
+        {
+          ...ctx,
+          toolRisk: { 'rovo/executeWrite': 'medium' } as const
+        }
+      )
+    ).toMatchObject({ action: 'ask', risk: 'MEDIUM' })
+  })
+
   it('native argus table entries are untouched by the MCP branch', () => {
     expect(
       classifyToolCall('mcp__argus__update_case_status', { status: 'open' }, ctx)

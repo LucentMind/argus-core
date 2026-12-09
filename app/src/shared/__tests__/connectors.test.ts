@@ -76,7 +76,12 @@ describe('classifyToolName (spec 2.5 conventions)', () => {
     ['mergeBranch', 'high'],
     ['frobnicate', 'medium'], // unmatched → MEDIUM (safe default)
     ['gettingStarted', 'medium'], // 'get' must be a whole first word
-    ['getRemovedItems', 'high'] // HIGH verbs win anywhere (over-classifying is the safe direction; overridable)
+    ['getRemovedItems', 'high'], // HIGH verbs win anywhere (over-classifying is the safe direction; overridable)
+    // Rovo v2 generic dispatchers: the destructive op is in the ARGS ({name, inputs}), so the
+    // name alone must rate the write dispatcher as the worst it can do.
+    ['executeWrite', 'high'],
+    ['executeRead', 'medium'],
+    ['execute_write', 'medium'] // exact-name match only: not a widened verb
   ])('%s → %s', (name, expected) => {
     expect(classifyToolName(name)).toBe(expected)
   })

@@ -67,15 +67,32 @@ export function connectorConfig<T>(kind: string, raw: unknown): T {
 const HIGH_RE = /delete|transition|merge|remove/i
 const LOW_WORDS = new Set(['get', 'list', 'search', 'read', 'view', 'fetch'])
 const MEDIUM_WORDS = new Set(['create', 'update', 'add', 'comment', 'edit'])
+/**
+ * Generic dispatcher tools whose real operation is named in their ARGUMENTS, so the tool name
+ * says nothing about how destructive one call is. They are rated as the worst operation they
+ * can run. Exact names only: these are specific servers' tools, not a verb convention.
+ *
+ * - `executeWrite`: Atlassian Rovo v2 (`/v2/mcp`) routes deferred operations through
+ *   `executeWrite {cloudId, name, inputs}` — a transition or delete that v1 exposed as a named
+ *   tool (HIGH by `HIGH_RE`) arrives here instead. HIGH also means no session grant, so one
+ *   approved write can never silently cover the next. Its sibling `executeRead` is left to
+ *   the convention (MEDIUM).
+ *
+ * This is the classifier rather than a default `toolRisk` override on the Rovo preset because
+ * every consumer — both permission seams in risk.ts and the discovery list in mcp.ts — falls
+ * back to this function, keyed only by tool name; an override would have to be seeded per
+ * instance id at each call site, and a user override still wins over this either way.
+ */
+const HIGH_NAMES = new Set(['executeWrite'])
 
 /** First word of a camelCase / snake_case / kebab-case tool name, lowercased. */
 function firstWord(name: string): string {
   return name.match(/^[a-z]+|^[A-Z][a-z]*/)?.[0]?.toLowerCase() ?? ''
 }
 
-/** Name-convention classification. HIGH verbs win anywhere; LOW/MEDIUM by first word; unmatched → MEDIUM. */
+/** Name-convention classification. HIGH dispatchers and HIGH verbs win anywhere; LOW/MEDIUM by first word; unmatched → MEDIUM. */
 export function classifyToolName(name: string): RiskLevel {
-  if (HIGH_RE.test(name)) return 'high'
+  if (HIGH_NAMES.has(name) || HIGH_RE.test(name)) return 'high'
   const head = firstWord(name)
   if (LOW_WORDS.has(head)) return 'low'
   if (MEDIUM_WORDS.has(head)) return 'medium'

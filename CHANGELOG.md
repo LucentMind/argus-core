@@ -127,6 +127,14 @@
   draft, and other one-shot features (RCA drafting, distillation) could store the error the same
   way. The CLI reports such a turn as a `success` result flagged `is_error`; the Claude driver
   now treats that as a failure, so reference sync lists the file under failures instead.
+- A destructive Atlassian write could run through Rovo v2 at MEDIUM risk. The v2 endpoint
+  (`/v2/mcp`) sends many operations through one generic `executeWrite` tool
+  (`{cloudId, name, inputs}`), so a transition or delete that v1 exposed as a named, HIGH-risk
+  tool was rated MEDIUM by name: one "allow for session" then covered every later write. Argus
+  now rates `executeWrite` HIGH in both the interactive approval path and unattended routine
+  runs, with no session grant. Settings → Connectors shows it as HIGH the next time the
+  connector's tools are listed (the gate itself applies at once). `executeRead` stays MEDIUM,
+  v1's named tools are unchanged, and a per-tool risk override still wins.
 
 **Atlassian Rovo v2**
 
