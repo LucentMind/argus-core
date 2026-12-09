@@ -464,14 +464,21 @@ describe('MCP connector tools (spec 2.5)', () => {
     })
   })
 
-  it('Rovo v2 executeWrite is HIGH with no session grant; executeRead stays MEDIUM', () => {
-    // v2 routes deferred operations through generic dispatchers, so a transition or delete
-    // arrives as executeWrite {cloudId, name, inputs}. It must gate like v1's named
-    // destructive tools: HIGH, and never a session grant that silently covers later writes.
+  it('Rovo v2 executeDestructive/executeWrite are HIGH with no session grant; executeRead stays MEDIUM', () => {
+    // v2 runs deferred operations through dispatchers named by their ARGS; the server only
+    // lets a destructive operation through executeDestructive. Both write dispatchers must
+    // gate as HIGH, with no session grant that would silently cover every later operation.
+    expect(
+      classifyToolCall(
+        'mcp__rovo__executeDestructive',
+        { cloudId: 'c', name: 'removeConfluenceReaction', inputs: {} },
+        ctx
+      )
+    ).toMatchObject({ action: 'ask', risk: 'HIGH', grantKey: null })
     expect(
       classifyToolCall(
         'mcp__rovo__executeWrite',
-        { cloudId: 'c', name: 'transitionJiraIssue', inputs: {} },
+        { cloudId: 'c', name: 'createJiraIssueLink', inputs: {} },
         ctx
       )
     ).toMatchObject({ action: 'ask', risk: 'HIGH', grantKey: null })

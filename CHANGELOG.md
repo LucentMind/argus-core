@@ -127,14 +127,17 @@
   draft, and other one-shot features (RCA drafting, distillation) could store the error the same
   way. The CLI reports such a turn as a `success` result flagged `is_error`; the Claude driver
   now treats that as a failure, so reference sync lists the file under failures instead.
-- A destructive Atlassian write could run through Rovo v2 at MEDIUM risk. The v2 endpoint
-  (`/v2/mcp`) sends many operations through one generic `executeWrite` tool
-  (`{cloudId, name, inputs}`), so a transition or delete that v1 exposed as a named, HIGH-risk
-  tool was rated MEDIUM by name: one "allow for session" then covered every later write. Argus
-  now rates `executeWrite` HIGH in both the interactive approval path and unattended routine
-  runs, with no session grant. Settings → Connectors shows it as HIGH the next time the
-  connector's tools are listed (the gate itself applies at once). `executeRead` stays MEDIUM,
-  v1's named tools are unchanged, and a per-tool risk override still wins.
+- A destructive Atlassian operation could run through Rovo v2 at MEDIUM risk. The v2 endpoint
+  (`/v2/mcp`) runs most operations through three generic tools, `executeRead`, `executeWrite`
+  and `executeDestructive` (`{cloudId, name, inputs}`), and only lets a destructive operation
+  (a removal, a permission revoke, closing a sprint) through `executeDestructive`. All three
+  were rated MEDIUM by name, so one "allow for session" on `executeDestructive` approved every
+  later destructive operation, and one on `executeWrite` every later write. Argus now rates
+  `executeDestructive` and `executeWrite` HIGH, with no session grant: each call gets its own
+  approval card, and an unattended run denies it. Settings → Connectors shows the new rating
+  the next time the connector's tools are listed (the gate itself applies at once).
+  `executeRead` stays MEDIUM, v1's named tools are unchanged, and a per-tool risk override
+  still wins.
 
 **Atlassian Rovo v2**
 
