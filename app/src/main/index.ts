@@ -253,20 +253,23 @@ import {
   caseCount,
   repoKey
 } from './services/repoUsage'
-import { getBinding, listBindings, removeBinding } from './services/prBindings'
+import { getBinding, listBindings } from './services/prBindings'
 import { refreshPrStatuses, readPrStatuses } from './services/prStatusService'
-import { linkPrForCase } from './services/prLink'
+import { linkPrForCase, unlinkPrForCase } from './services/prLink'
 import {
   caseWorktrees,
   describeWorktrees,
   findWorktree,
   listWorktrees,
   planWorktreeSweep,
+  releaseWorktrees,
   removeNamedWorktree,
   removeSoleOwnedWorktree,
   runWorktreeSweep,
-  worktreeBytes
+  worktreeBytes,
+  type WorktreeEntry
 } from './services/worktreeLifecycle'
+import type { WorktreeRemoveOutcome } from '../shared/worktrees'
 import { searchPrsForCase } from './services/prSearch'
 import { ensurePrWorktree } from './services/prWorktree'
 import type { PrMaterializer } from './services/prBindings'
@@ -2632,6 +2635,16 @@ function registerIpc(): void {
         (externalAppHost?.list(slug) ?? []).filter((a) => a.status === 'running')
     }) !== null
 
+  /** For a checkout whose row was just dropped: leaves only if nothing owns it now and it is
+   *  clean. See `LinkPrForCaseDeps.release`. */
+  const releaseUnowned =
+    (caseSlug: string) =>
+    (entry: WorktreeEntry): Promise<WorktreeRemoveOutcome> =>
+      releaseWorktrees(db, argusHome, [entry], {
+        ifUnowned: true,
+        isBusy: () => caseIsBusy(caseSlug)
+      }).then(([r]) => r.outcome)
+
   // `jiraCases` is constructed HERE — hoisted up from its old spot near the rest of the "jira
   // case lifecycle" handlers below — specifically so `buildJiraScopeResolver` (right after) can
   // take it as a plain, already-built argument instead of closing over a `const` declared further
@@ -3132,6 +3145,7 @@ function registerIpc(): void {
         db,
         argusHome,
         materialize: prMaterializer(argusHome, caseSlug),
+        release: releaseUnowned(caseSlug),
         broadcast: (slug) => broadcast(IPC.workspacesChanged, slug)
       },
       caseSlug,
@@ -3154,10 +3168,21 @@ function registerIpc(): void {
     if (Object.keys(out).length > 0) broadcast(IPC.prStatusChanged, Object.keys(out))
     return out
   })
-  ipcMain.handle(IPC.prUnlink, (_e, caseSlug: string, bindingId: number) => {
-    assertSlug(caseSlug)
-    return removeBinding(db, caseSlug, bindingId)
-  })
+  // Body in prLink.ts, like pr:link. It validates the slug, drops the binding, then asks the
+  // PR's checkout to leave, and RETURNS what happened to it: a checkout holding work is kept,
+  // and the PR section has to be able to say so.
+  ipcMain.handle(IPC.prUnlink, (_e, caseSlug: string, bindingId: number) =>
+    unlinkPrForCase(
+      {
+        db,
+        argusHome,
+        release: releaseUnowned(caseSlug),
+        broadcast: (slug) => broadcast(IPC.workspacesChanged, slug)
+      },
+      caseSlug,
+      bindingId
+    )
+  )
   ipcMain.handle(IPC.prSearch, (_e, caseSlug: string) => {
     assertSlug(caseSlug)
     return searchPrsForCase({ db, providers: ticketProviders }, caseSlug)

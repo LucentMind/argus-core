@@ -137,6 +137,7 @@ import type { CoreUpdatePayload, UpdateStatus } from '../shared/updates'
 import type { AdapterId, CurrencyPayload } from '../shared/currency'
 import type { ArchiveResult, RestoreResult } from '../shared/archive'
 import type {
+  PrUnlinkResult,
   WorkspaceUnlinkResult,
   WorktreeListItem,
   WorktreeRemoveOutcome
@@ -702,7 +703,9 @@ const argus = {
     link: (caseSlug: string, input: string | PrRef): Promise<PrBinding> =>
       invoke(IPC.prLink, caseSlug, input),
     list: (caseSlug: string): Promise<PrBinding[]> => invoke(IPC.prList, caseSlug),
-    unlink: (caseSlug: string, bindingId: number): Promise<void> =>
+    /** Removes the binding, then asks the PR's checkout to leave. `checkout` says whether it
+     *  did; a checkout holding work is kept and reported, never discarded here. */
+    unlink: (caseSlug: string, bindingId: number): Promise<PrUnlinkResult> =>
       invoke(IPC.prUnlink, caseSlug, bindingId),
     search: (caseSlug: string): Promise<PrSearchResult> => invoke(IPC.prSearch, caseSlug),
     statusList: (caseSlugs: string[]): Promise<Record<string, PrStatus>> =>
