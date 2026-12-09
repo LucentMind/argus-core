@@ -28,6 +28,7 @@ import { AtlassianError } from './atlassianError'
 import {
   readRovo,
   pickResource,
+  cursorFromNext,
   assertMediaUrl,
   scrubUrl,
   parseMediaUploadCommand,
@@ -973,6 +974,18 @@ export class AtlassianClient {
   // — Confluence v2 (over the same OAuth gateway/request() as Jira) —
 
   async getConfluenceSpace(key: string): Promise<ConfluenceSpace> {
+    if (this.isMcp()) {
+      const s = await this.withRovo('confluence', (ops) =>
+        ops.read<{ key?: string; name?: string; homepageId?: unknown }>('getConfluenceSpace', {
+          spaceIdOrKey: key
+        })
+      )
+      return {
+        key: s.key ?? key,
+        name: s.name ?? s.key ?? key,
+        homepageId: String(s.homepageId ?? '')
+      }
+    }
     const res = await this.request(`/wiki/api/v2/spaces?keys=${encodeURIComponent(key)}`)
     const body = await this.parseJson<{
       results?: Array<{ id: unknown; key?: string; name?: string; homepageId?: unknown }>
@@ -992,6 +1005,10 @@ export class AtlassianClient {
   }
 
   async getConfluencePage(pageId: string): Promise<ConfluencePageNode> {
+    if (this.isMcp())
+      return this.withRovo('confluence', async (ops) =>
+        confluenceNodeRovo(await this.rovoPage(ops, pageId))
+      )
     const res = await this.request(`/wiki/api/v2/pages/${encodeURIComponent(pageId)}`)
     return confluenceNodeV2(await this.parseJson<RawV2Page>(res))
   }
@@ -1007,7 +1024,35 @@ export class AtlassianClient {
     return this.getConfluencePage(String(child.id))
   }
 
+  private rovoPage(ops: RovoOps, pageId: string): Promise<RovoPage> {
+    return ops.tool<RovoPage>('getConfluenceContent', {
+      contentId: pageId,
+      content_format: 'markdown',
+      detail: 'full'
+    })
+  }
+
   async getConfluenceChildren(pageId: string): Promise<ConfluencePageNode[]> {
+    if (this.isMcp()) {
+      return this.withRovo('confluence', async (ops) => {
+        const out: ConfluencePageNode[] = []
+        let cursor: string | null = null
+        do {
+          const listing: { results?: Array<{ id: unknown }>; _links?: { next?: unknown } } =
+            await ops.read('getConfluenceContentDescendants', {
+              contentId: pageId,
+              depth: 1,
+              limit: 250,
+              ...(cursor ? { cursor } : {})
+            })
+          // Same N+1 as REST: the listing has no version/lastModified (spec §4.5).
+          for (const child of listing.results ?? [])
+            out.push(confluenceNodeRovo(await this.rovoPage(ops, String(child.id))))
+          cursor = cursorFromNext(listing._links?.next)
+        } while (cursor)
+        return out
+      })
+    }
     const out: ConfluencePageNode[] = []
     let path: string | null = `/wiki/api/v2/pages/${encodeURIComponent(pageId)}/children?limit=250`
     while (path) {
@@ -1020,6 +1065,17 @@ export class AtlassianClient {
   }
 
   async getConfluencePageContent(pageId: string): Promise<ConfluencePageContent> {
+    if (this.isMcp()) {
+      return this.withRovo('confluence', async (ops) => {
+        const c = await this.rovoPage(ops, pageId)
+        return {
+          node: confluenceNodeRovo(c),
+          // v2 returns no _links.webui; viewpage.action resolves on every Cloud site.
+          url: `${ops.cloud.siteUrl}/wiki/pages/viewpage.action?pageId=${encodeURIComponent(pageId)}`,
+          markdown: typeof c.body?.value === 'string' ? c.body.value : ''
+        }
+      })
+    }
     const res = await this.request(
       `/wiki/api/v2/pages/${encodeURIComponent(pageId)}?body-format=atlas_doc_format`
     )
@@ -1053,6 +1109,23 @@ interface RawV2Page {
 interface RawV2Child {
   id: unknown
   title?: string
+}
+
+interface RovoPage {
+  id: unknown
+  title?: string
+  body?: { value?: unknown }
+  metadata?: { version?: { number?: number; createdAt?: string } }
+}
+
+function confluenceNodeRovo(c: RovoPage): ConfluencePageNode {
+  return {
+    id: String(c.id),
+    title: c.title ?? '',
+    version: c.metadata?.version?.number ?? 0,
+    lastModified: c.metadata?.version?.createdAt ?? null,
+    hasChildren: true // same as REST: always descend; an empty listing is the leaf signal
+  }
 }
 
 function confluenceNodeV2(c: RawV2Page): ConfluencePageNode {

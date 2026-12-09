@@ -14,7 +14,10 @@ import {
   fakeRovo,
   protocolError,
   COMMENT_PAGES,
-  SEARCH_PAGES
+  SEARCH_PAGES,
+  SPACE,
+  page,
+  DESCENDANT_PAGES
 } from './fixtures/rovoV2'
 
 const noFetch = (async () => {
@@ -505,5 +508,75 @@ describe('AtlassianClient over Rovo MCP: uploadAttachment', () => {
     const err = await c.uploadAttachment('NAV-7', 'rca-x.md', '# t').catch((e: Error) => e)
     expect(err).toMatchObject({ code: 'auth' })
     expect((err as Error).message).not.toContain('BEARER-SECRET')
+  })
+})
+
+describe('AtlassianClient over Rovo MCP: Confluence', () => {
+  const conf = (): ReturnType<typeof mcpClient> =>
+    mcpClient({
+      'executeRead:getConfluenceSpace': (a) =>
+        a.spaceIdOrKey === 'ENG' ? SPACE : protocolError(404, 'Space not found'),
+      getConfluenceContent: (a) =>
+        page(
+          String(a.contentId),
+          a.contentId === '3001' ? 'Home' : a.contentId === '3002' ? 'Runbook' : 'FAQ',
+          3
+        ),
+      'executeRead:getConfluenceContentDescendants': (a) =>
+        DESCENDANT_PAGES[(a.cursor as string | undefined) ?? 'first']
+    })
+
+  it('getConfluenceSpace resolves a key via executeRead', async () => {
+    const { client, rovo } = conf()
+    expect(await client.getConfluenceSpace('ENG')).toEqual({
+      key: 'ENG',
+      name: 'Engineering',
+      homepageId: '3001'
+    })
+    expect(rovo.calls.at(-1)?.args).toEqual({
+      cloudId: CLOUD,
+      name: 'getConfluenceSpace',
+      inputs: { spaceIdOrKey: 'ENG' }
+    })
+    await expect(client.getConfluenceSpace('NOPE')).rejects.toMatchObject({ code: 'not-found' })
+  })
+
+  it('getConfluencePage maps version and lastModified from metadata.version', async () => {
+    expect(await conf().client.getConfluencePage('3002')).toEqual({
+      id: '3002',
+      title: 'Runbook',
+      version: 3,
+      lastModified: '2026-12-09T14:25:00.000Z',
+      hasChildren: true
+    })
+  })
+
+  it('getConfluenceChildren follows the cursor and resolves each child in one session', async () => {
+    const { client, rovo } = conf()
+    const kids = await client.getConfluenceChildren('3001')
+    expect(kids.map((k) => [k.id, k.title, k.version])).toEqual([
+      ['3002', 'Runbook', 3],
+      ['3003', 'FAQ', 3]
+    ])
+    const desc = rovo.calls.filter((c) => c.args.name === 'getConfluenceContentDescendants')
+    expect(desc.map((c) => c.args.inputs)).toEqual([
+      { contentId: '3001', depth: 1, limit: 250 },
+      { contentId: '3001', depth: 1, limit: 250, cursor: 'CUR-2' }
+    ])
+    expect(rovo.stats()).toEqual({ opened: 1, closed: 1 })
+  })
+
+  it('getConfluencePageContent returns server markdown and a viewpage URL on the site', async () => {
+    const { client, rovo } = conf()
+    const c = await client.getConfluencePageContent('3002')
+    expect(c.markdown).toBe('# Runbook\n\nBody of 3002.')
+    expect(c.url).toBe(`${SITE}/wiki/pages/viewpage.action?pageId=3002`)
+    expect(c.node.version).toBe(3)
+    expect(rovo.calls.at(-1)?.args).toEqual({
+      cloudId: CLOUD,
+      contentId: '3002',
+      content_format: 'markdown',
+      detail: 'full'
+    })
   })
 })
