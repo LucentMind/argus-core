@@ -225,4 +225,31 @@ describe('claude runHeadless', () => {
     const err = await d.runHeadless!('prompt', { argusHome: '/tmp/argus' }).catch((e) => e)
     expect((err as Error).message).toBe('headless run failed: error_during_execution')
   })
+
+  // Captured from the bundled CLI (2.1.299) with an invalid API key: an API error ends the turn
+  // as subtype "success" with is_error: true, and the error text arrives as the assistant's
+  // text. Returning it as output turned a failed login into a reference draft that read
+  // "Failed to authenticate: OAuth session expired and could not be refreshed".
+  it('rejects a "success" result flagged is_error, instead of returning the error text as output', async () => {
+    const q = scriptedQuery(
+      ['Failed to authenticate: OAuth session expired and could not be refreshed'],
+      {
+        is_error: true,
+        result: 'Failed to authenticate: OAuth session expired and could not be refreshed'
+      }
+    )
+    const d = createClaudeDriver(q.fn)
+    await expect(d.runHeadless!('prompt', { argusHome: '/tmp/argus' })).rejects.toThrow(
+      'headless run failed: Failed to authenticate: OAuth session expired and could not be refreshed'
+    )
+    expect(q.interrupts).toBe(1)
+  })
+
+  it('names the API error when an is_error result carries no text of its own', async () => {
+    const q = scriptedQuery([], { is_error: true })
+    const d = createClaudeDriver(q.fn)
+    await expect(d.runHeadless!('prompt', { argusHome: '/tmp/argus' })).rejects.toThrow(
+      'headless run failed: the model API returned an error'
+    )
+  })
 })

@@ -300,6 +300,31 @@ describe('claude runHeadlessAgent', () => {
     expect(q.interrupts).toBe(1)
   })
 
+  it('throws on a "success" result flagged is_error (an API error such as a failed login), even after earlier turns — the error text is not an answer to harvest', async () => {
+    const q = scriptedAgentQuery([
+      {
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', id: 't1', name: 'mcp__argus__x', input: {} }] }
+      },
+      {
+        type: 'assistant',
+        error: 'authentication_failed',
+        message: { content: [{ type: 'text', text: 'Invalid API key · Fix external API key' }] }
+      },
+      {
+        type: 'result',
+        subtype: 'success',
+        is_error: true,
+        result: 'Invalid API key · Fix external API key'
+      }
+    ])
+    const d = createClaudeDriver(q.fn)
+    await expect(d.runHeadlessAgent!('prompt', baseAgentOpts)).rejects.toThrow(
+      'headless agent run failed: Invalid API key · Fix external API key'
+    )
+    expect(q.interrupts).toBe(1)
+  })
+
   it('still throws for a plain non-success result with nothing collected (unchanged failure behavior)', async () => {
     const q = scriptedAgentQuery([{ type: 'result', subtype: 'error_during_execution' }])
     const d = createClaudeDriver(q.fn)

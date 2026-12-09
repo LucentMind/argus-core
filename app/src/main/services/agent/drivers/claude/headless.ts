@@ -35,6 +35,17 @@ function resultErrorDetail(msg: Record<string, unknown>): string {
   return parts.length > 0 ? ` (${parts.join(', ')})` : ''
 }
 
+/** The text of a turn that ended on an API error, or null when the turn did not. The CLI
+ *  reports such a turn (a failed login, billing, rate limit, an invalid request) as subtype
+ *  `success` with `is_error: true`, carrying the error text in `result` and as the assistant's
+ *  text — so a subtype check alone hands the error text back as if it were the answer.
+ *  Captured live from the bundled CLI (2.1.299) with an invalid API key. */
+export function apiErrorText(msg: Record<string, unknown>): string | null {
+  if (msg.is_error !== true) return null
+  const text = typeof msg.result === 'string' ? msg.result.trim() : ''
+  return text || 'the model API returned an error'
+}
+
 /** Accumulates assistant text and, on the terminal `result` message, the run's token/cost
  *  usage. Fields the SDK didn't report on `result` stay absent — never a fabricated `0`. */
 async function collectAssistant(
@@ -56,6 +67,8 @@ async function collectAssistant(
       if (msg.subtype && msg.subtype !== 'success') {
         throw new Error(`headless run failed: ${String(msg.subtype)}${resultErrorDetail(msg)}`)
       }
+      const apiError = apiErrorText(msg)
+      if (apiError) throw new Error(`headless run failed: ${apiError}`)
       usage = {
         ...(typeof msg.usage?.input_tokens === 'number'
           ? { inputTokens: msg.usage.input_tokens }
