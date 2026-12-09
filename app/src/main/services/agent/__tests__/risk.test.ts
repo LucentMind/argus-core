@@ -464,10 +464,10 @@ describe('MCP connector tools (spec 2.5)', () => {
     })
   })
 
-  it('Rovo v2 executeDestructive/executeWrite are HIGH with no session grant; executeRead stays MEDIUM', () => {
+  it('Rovo v2 executeDestructive is HIGH with no session grant; executeWrite/executeRead stay MEDIUM', () => {
     // v2 runs deferred operations through dispatchers named by their ARGS; the server only
-    // lets a destructive operation through executeDestructive. Both write dispatchers must
-    // gate as HIGH, with no session grant that would silently cover every later operation.
+    // lets a destructive operation through executeDestructive, so it must gate like v1's named
+    // destructive tools: HIGH, with no session grant that would cover every later operation.
     expect(
       classifyToolCall(
         'mcp__rovo__executeDestructive',
@@ -481,7 +481,11 @@ describe('MCP connector tools (spec 2.5)', () => {
         { cloudId: 'c', name: 'createJiraIssueLink', inputs: {} },
         ctx
       )
-    ).toMatchObject({ action: 'ask', risk: 'HIGH', grantKey: null })
+    ).toMatchObject({
+      action: 'ask',
+      risk: 'MEDIUM',
+      grantKey: 'medium:mcp__rovo__executeWrite'
+    })
     expect(classifyToolCall('mcp__rovo__executeRead', {}, ctx)).toMatchObject({
       action: 'ask',
       risk: 'MEDIUM'
@@ -489,11 +493,11 @@ describe('MCP connector tools (spec 2.5)', () => {
     // A user override still wins, as for every other connector tool.
     expect(
       classifyToolCall(
-        'mcp__rovo__executeWrite',
+        'mcp__rovo__executeDestructive',
         {},
         {
           ...ctx,
-          toolRisk: { 'rovo/executeWrite': 'medium' } as const
+          toolRisk: { 'rovo/executeDestructive': 'medium' } as const
         }
       )
     ).toMatchObject({ action: 'ask', risk: 'MEDIUM' })

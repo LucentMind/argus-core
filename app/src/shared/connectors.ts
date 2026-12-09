@@ -79,10 +79,10 @@ const MEDIUM_WORDS = new Set(['create', 'update', 'add', 'comment', 'edit'])
  * - `executeDestructive` ("deletes or irreversibly changes data", `destructiveHint: true`) is
  *   the ONLY route for v2's destructive operations (removals, permission revokes, closing a
  *   sprint), so it is HIGH like v1's named destructive tools.
- * - `executeWrite` (creates and edits, `destructiveHint: false`) is HIGH too, not MEDIUM like
- *   v1's named creates: one tool name covers every deferred write, so a MEDIUM session grant
- *   on it would silently approve all of them, where a v1 grant covered one operation.
- * - `executeRead` is left to the convention (MEDIUM).
+ * - `executeWrite` (creates and edits, `destructiveHint: false`) and `executeRead` are left to
+ *   the convention (MEDIUM), like v1's named creates and edits. Known trade-off, chosen by the
+ *   owner: a MEDIUM session grant on `executeWrite` covers every deferred write, where a v1
+ *   grant covered one operation.
  *
  * HIGH also means no session grant: each call is reviewed on its own card.
  *
@@ -91,7 +91,7 @@ const MEDIUM_WORDS = new Set(['create', 'update', 'add', 'comment', 'edit'])
  * back to this function, keyed only by tool name; an override would have to be seeded per
  * instance id at each call site, and a user override still wins over this either way.
  */
-const HIGH_NAMES = new Set(['executeDestructive', 'executeWrite'])
+const HIGH_NAMES = new Set(['executeDestructive'])
 
 /** First word of a camelCase / snake_case / kebab-case tool name, lowercased. */
 function firstWord(name: string): string {
