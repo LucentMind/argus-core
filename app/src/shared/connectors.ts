@@ -236,11 +236,24 @@ export type ConnectorPreset = z.infer<typeof presetSchema>
 export const presetsSchema = z.record(z.string(), presetSchema)
 export type ConnectorPresets = z.infer<typeof presetsSchema>
 
+/** Rovo's v2 endpoint. v1 (`/v1/...`) is removed by Atlassian on 2027-03-01. */
+export const ROVO_V2_URL = 'https://mcp.atlassian.com/v2/mcp'
+
+/** True for a Rovo URL on the retiring v1 path. Pure: safe for the renderer. */
+export function isRetiringRovoUrl(url: unknown): boolean {
+  if (typeof url !== 'string' || !url) return false
+  try {
+    return new URL(url).pathname.startsWith('/v1/')
+  } catch {
+    return false
+  }
+}
+
 export const DEFAULT_PRESETS: ConnectorPresets = {
   rovo: {
     displayName: 'Atlassian Rovo',
     kind: 'http',
-    config: { url: 'https://mcp.atlassian.com/v1/mcp/authv2', transport: 'http', oauth: true },
+    config: { url: ROVO_V2_URL, transport: 'http', oauth: true },
     links: {}
   },
   slack: {

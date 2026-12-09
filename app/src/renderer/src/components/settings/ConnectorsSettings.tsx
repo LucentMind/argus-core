@@ -6,6 +6,7 @@ import {
   SLACK_FORM_EXTRAS,
   RESERVED_INSTANCE_IDS,
   collectSecretRefs,
+  isRetiringRovoUrl,
   type ConnectorInstance,
   type ConnectorRuntimeState,
   type HttpConnectorConfig,
@@ -211,6 +212,12 @@ function ConnectorCard({
             >
               {summary} <span aria-hidden="true">{toolsOpen ? '▾' : '▸'}</span>
             </button>
+          )}
+          {inst.preset === 'rovo' && isRetiringRovoUrl(httpCfg.url) && (
+            <span className="text-xs text-dim" aria-label={`endpoint notice · ${id}`}>
+              Atlassian retires this endpoint on 1 March 2027. Change the URL to
+              https://mcp.atlassian.com/v2/mcp and authorize again.
+            </span>
           )}
           {isOauth && pendingCode !== null && (
             <div className="flex flex-wrap items-center gap-2">
