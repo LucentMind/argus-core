@@ -107,18 +107,19 @@ export interface OAuthLike {
 export type AtlassianTransport = 'rest' | 'mcp'
 
 /**
- * REST needs a classic scope; a v2 token never has one and cannot get one (spec §1). With no
- * recorded scopes (a refresh response may omit them) the connector URL decides: /v1/ → REST.
+ * A /v1/ connector URL is always REST. Otherwise REST needs a classic scope; a v2 token never
+ * has one and cannot get one (spec §1). With no recorded scopes (a refresh response may omit
+ * them) a non-/v1/ URL falls through to 'mcp'.
  */
 export function atlassianTransport(scopes: string[] | null, serverUrl: string): AtlassianTransport {
-  if (scopes?.some((s) => s.includes('jira-work'))) return 'rest'
-  if (!scopes || scopes.length === 0) {
-    try {
-      if (new URL(serverUrl).pathname.startsWith('/v1/')) return 'rest'
-    } catch {
-      /* unparseable URL: not v1 */
-    }
+  // The v1 token's scope string was never captured, and v2 tools cannot run on a v1 endpoint,
+  // so the URL is authoritative — checked before the scopes.
+  try {
+    if (new URL(serverUrl).pathname.startsWith('/v1/')) return 'rest'
+  } catch {
+    /* unparseable URL: not v1 */
   }
+  if (scopes?.some((s) => s.includes('jira-work'))) return 'rest'
   return 'mcp'
 }
 
