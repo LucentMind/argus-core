@@ -9,6 +9,8 @@
  * so nothing that already imported them from there had to change.
  */
 
+import type { WorktreeKept } from './worktrees'
+
 export interface ArchiveResult {
   slug: string
   bundlePath: string
@@ -16,6 +18,13 @@ export interface ArchiveResult {
   bytesFreed: number
   evidenceRemoved: number
   sessionsRemoved: number
+  /** Repository checkouts that left with the case. They live under `worktrees/`, outside
+   *  `cases/<slug>`, so their bytes are NOT part of `bytesFreed`. */
+  worktreesRemoved: number
+  worktreeBytesFreed: number
+  /** Checkouts that stayed, and why. They hold work the bundle does not, or could not be
+   *  moved; either way they are still on disk and still belong to the archived case. */
+  worktreesKept: WorktreeKept[]
 }
 
 export interface RestoreResult {

@@ -21,6 +21,11 @@ import { sidecarPath } from './lineIndex'
 import { EVIDENCE_DIR, ARTIFACTS_DIR } from '../../shared/evidenceScope'
 import { RCA_REPORT_FILENAMES } from './rca/artifacts'
 import type { ArchiveResult, RestoreResult } from '../../shared/archive'
+import {
+  summarizeRelease,
+  type WorktreeReleaseResult,
+  type WorktreeReleaseSummary
+} from '../../shared/worktrees'
 import type { BundleManifest, BundleRows } from '../../shared/bundle'
 import type { IndexState } from '../../shared/types'
 
@@ -68,6 +73,13 @@ export interface ArchiveDeps {
    *  AFTER the commit, where the tolerated-failure behaviour lives, and no real fs state can
    *  be relied on to produce it (Node unlinks even a file another handle holds open). */
   removeTree?: (absPath: string) => void
+  /**
+   * Asks the case's repository checkouts to leave, WITHOUT force, and reports one outcome each.
+   * Injected so this module never imports the workspace layer and its tests need no git. Absent
+   * means the checkouts are left alone. It runs after the commit, so it must not throw for a
+   * checkout that would not go, and a throw is swallowed here regardless.
+   */
+  releaseWorktrees?: (caseSlug: string) => Promise<WorktreeReleaseResult[]>
 }
 
 function dirBytes(dir: string): number {
@@ -396,6 +408,26 @@ async function archiveFrozenCase(
     }
   }
 
+  // The case's repository checkouts, last. They live outside `cases/<slug>`, so nothing above
+  // touched them. Only clean ones leave: a checkout with uncommitted work or a commit no branch
+  // keeps holds something the bundle does not, and archiving never destroys what the bundle
+  // lacks. Those stay, still owned by this case, and are still there if it is restored.
+  let checkouts: WorktreeReleaseSummary = { removed: 0, bytesFreed: 0, kept: [] }
+  if (deps.releaseWorktrees) {
+    try {
+      checkouts = summarizeRelease(await deps.releaseWorktrees(slug))
+      if (checkouts.removed > 0 || checkouts.kept.length > 0) {
+        appendDeletionAudit(argusHome, 'case.archive.worktrees', slug, {
+          worktreesRemoved: checkouts.removed,
+          worktreeBytesFreed: checkouts.bytesFreed,
+          worktreesKept: checkouts.kept
+        })
+      }
+    } catch (err) {
+      console.warn(`[archive] could not release the checkouts of archived case ${slug}:`, err)
+    }
+  }
+
   // Archiving frees a large number of database pages. Without this they are reused but never
   // returned to the filesystem, so `argus.db` would never shrink no matter how much is archived.
   //
@@ -421,7 +453,10 @@ async function archiveFrozenCase(
     bundlePath,
     bytesFreed,
     evidenceRemoved: evidenceRows.length,
-    sessionsRemoved: sessionRows.length
+    sessionsRemoved: sessionRows.length,
+    worktreesRemoved: checkouts.removed,
+    worktreeBytesFreed: checkouts.bytesFreed,
+    worktreesKept: checkouts.kept
   }
 }
 

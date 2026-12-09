@@ -21,6 +21,7 @@ export type DeletionOp =
   | 'case.delete'
   | 'case.delete.residue'
   | 'case.archive'
+  | 'case.archive.worktrees'
   | 'evidence.delete'
   | 'session.delete'
   | 'findings.clear'

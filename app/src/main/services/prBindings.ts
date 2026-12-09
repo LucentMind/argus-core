@@ -168,6 +168,12 @@ export async function materializePrBindings(
   }[] = []
   let b: PrBinding | null
   try {
+    // An archived case checks nothing out. Archiving removed its clean checkouts; anything that
+    // reaches this function for it (review-mode entry is the known path) would put them straight
+    // back. Its CLAUDE.md is left as it is: the binding still stands and returns with a restore.
+    const row = db.prepare(`SELECT archived_at FROM cases WHERE slug = ?`).get(caseSlug) as
+      { archived_at: string | null } | undefined
+    if (row?.archived_at) return
     b = getBinding(db, caseSlug)
   } catch (err) {
     console.warn(`[pr] getBinding for ${caseSlug} failed: ${(err as Error).message}`)
