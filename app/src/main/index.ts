@@ -256,6 +256,16 @@ import {
 import { getBinding, listBindings, removeBinding } from './services/prBindings'
 import { refreshPrStatuses, readPrStatuses } from './services/prStatusService'
 import { linkPrForCase } from './services/prLink'
+import {
+  caseWorktrees,
+  describeWorktrees,
+  findWorktree,
+  listWorktrees,
+  planWorktreeSweep,
+  removeNamedWorktree,
+  runWorktreeSweep,
+  worktreeBytes
+} from './services/worktreeLifecycle'
 import { searchPrsForCase } from './services/prSearch'
 import { ensurePrWorktree } from './services/prWorktree'
 import type { PrMaterializer } from './services/prBindings'
@@ -2588,6 +2598,38 @@ function registerIpc(): void {
     console.warn(`[archive] swept ${sweptStaging} stale staging director(ies) from a killed run`)
   }
 
+  // The same housekeeping for repository checkouts, in two phases. LISTING happens here, before
+  // any handler registers: a `worktrees/.trash-*` directory is a checkout whose removal was cut
+  // short, and it is debris by construction only while no removal of THIS process can have
+  // started. Nothing is deleted on the startup path. The removal itself runs later, off it:
+  // deleting a large tree must never hold the window back. Orphans (checkouts no case row
+  // accounts for) leave only if they are clean, and ownership is re-checked per directory
+  // inside the repo lock, so a PR linked again in the meantime keeps its checkout.
+  const worktreeSweep = planWorktreeSweep(db, argusHome)
+  if (worktreeSweep.trash.length > 0 || worktreeSweep.orphans.length > 0) {
+    setTimeout(() => {
+      void runWorktreeSweep(db, argusHome, worktreeSweep)
+        .then((r) =>
+          console.warn(
+            `[worktrees] boot sweep: removed ${r.trashRemoved} leftover and ${r.orphansRemoved} unowned checkout(s), left ${r.orphansKept} that hold work`
+          )
+        )
+        .catch((err) => console.warn('[worktrees] boot sweep failed:', err))
+    }, 10_000).unref()
+  }
+
+  /**
+   * Whether a case has work in flight that may be standing in one of its checkouts: an agent
+   * turn, a routine run, or an external app. The SAME predicate `cases:archive` refuses on,
+   * read only as yes/no here (its sentences are worded for archiving).
+   */
+  const caseIsBusy = (slug: string): boolean =>
+    caseLiveWorkReason(db, slug, {
+      busyCaseSlugs: () => busyCaseSlugsOf(agentService!),
+      openExternalApps: () =>
+        (externalAppHost?.list(slug) ?? []).filter((a) => a.status === 'running')
+    }) !== null
+
   // `jiraCases` is constructed HERE — hoisted up from its old spot near the rest of the "jira
   // case lifecycle" handlers below — specifically so `buildJiraScopeResolver` (right after) can
   // take it as a plain, already-built argument instead of closing over a `const` declared further
@@ -3308,6 +3350,39 @@ function registerIpc(): void {
   ipcMain.handle(IPC.casesArchiveSize, (_e, slug: string) => {
     assertSlug(slug)
     return bundleBytes(caseArchivePath(argusHome, slug))
+  })
+
+  // — repository checkouts (<argusHome>/worktrees) —
+  // A checkout is always addressed by its directory NAME, and `findWorktree` only ever compares
+  // that name with what it read off the directory, so nothing a renderer sends becomes a path.
+  ipcMain.handle(IPC.worktreesList, () =>
+    describeWorktrees(listWorktrees(db, argusHome), { isCaseBusy: caseIsBusy })
+  )
+  ipcMain.handle(IPC.worktreesForCase, (_e, slug: string) => {
+    assertSlug(slug)
+    return describeWorktrees(caseWorktrees(db, argusHome, slug), { isCaseBusy: caseIsBusy })
+  })
+  ipcMain.handle(IPC.worktreesSize, (_e, name: string) => {
+    const entry = findWorktree(db, argusHome, name)
+    return entry ? worktreeBytes(entry.dir) : null
+  })
+  ipcMain.handle(IPC.worktreesRemove, async (_e, name: string, opts?: { force?: boolean }) => {
+    const owners = findWorktree(db, argusHome, name)?.owners ?? []
+    const outcome = await removeNamedWorktree(db, argusHome, name, {
+      force: opts?.force === true,
+      isCaseBusy: caseIsBusy
+    })
+    // Repo chips read worktree state; tell the cases whose checkout just left.
+    if (outcome.result === 'removed') {
+      for (const slug of new Set(owners.map((o) => o.caseSlug))) {
+        broadcast(IPC.workspacesChanged, slug)
+      }
+    }
+    return outcome
+  })
+  ipcMain.handle(IPC.worktreesReveal, (_e, name: string) => {
+    const entry = findWorktree(db, argusHome, name)
+    if (entry) void shell.openPath(entry.dir)
   })
 
   // Fire-and-forget telemetry from a UI event, and silent on an unknown slug BY DESIGN (see

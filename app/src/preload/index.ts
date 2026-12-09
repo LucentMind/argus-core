@@ -136,6 +136,7 @@ import type {
 import type { CoreUpdatePayload, UpdateStatus } from '../shared/updates'
 import type { AdapterId, CurrencyPayload } from '../shared/currency'
 import type { ArchiveResult, RestoreResult } from '../shared/archive'
+import type { WorktreeListItem, WorktreeRemoveOutcome } from '../shared/worktrees'
 import type { SeedSampleResult } from '../shared/onboarding'
 import type { PrBinding, PrRef, PrSearchResult } from '../shared/pr'
 import type { ReviewRunComposition } from '../shared/reviewCompose'
@@ -1017,6 +1018,15 @@ const argus = {
    *  main enforces the gate and this is the mechanism for reaching it in a packaged build. */
   devTools: {
     unlock: (): Promise<{ devTools: boolean }> => invoke(IPC.devToolsUnlock)
+  },
+  worktrees: {
+    list: (): Promise<WorktreeListItem[]> => invoke(IPC.worktreesList),
+    forCase: (slug: string): Promise<WorktreeListItem[]> => invoke(IPC.worktreesForCase, slug),
+    /** Null when there is no such checkout. Walks the tree, so ask per row, lazily. */
+    size: (name: string): Promise<number | null> => invoke(IPC.worktreesSize, name),
+    remove: (name: string, opts?: { force?: boolean }): Promise<WorktreeRemoveOutcome> =>
+      invoke(IPC.worktreesRemove, name, opts),
+    reveal: (name: string): Promise<void> => invoke(IPC.worktreesReveal, name)
   },
   settings: {
     get: () => invoke(IPC.settingsGet),

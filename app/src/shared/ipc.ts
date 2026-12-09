@@ -256,6 +256,15 @@ export const IPC = {
    *  confirmation names before it destroys it. */
   casesArchiveSize: 'cases:archive-size',
   casesTouchOpened: 'cases:touch-opened',
+  /** Every checkout under `<argusHome>/worktrees`: owner, verdict, and whether it is in use. */
+  worktreesList: 'worktrees:list',
+  /** The checkouts ONE case owns: what the delete dialog names before it forces them out. */
+  worktreesForCase: 'worktrees:for-case',
+  /** Bytes under one checkout. Its own call so the list opens before anything is walked. */
+  worktreesSize: 'worktrees:size',
+  /** Remove one checkout by directory name. `{ force }` only after the user was asked. */
+  worktreesRemove: 'worktrees:remove',
+  worktreesReveal: 'worktrees:reveal',
   /** Broadcast (main → every window) when a case's own row changed in a way every window has
    *  to re-read: archived, restored, or deleted. Unlike `cases:delete`'s renderer callback,
    *  which only ever reaches the window that initiated it, this reaches SECOND windows — an
