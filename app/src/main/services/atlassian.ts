@@ -26,6 +26,8 @@ import { AtlassianError } from './atlassianError'
 import {
   readRovo,
   pickResource,
+  assertMediaUrl,
+  scrubUrl,
   type RovoCallResult,
   type RovoResource,
   type RovoSession,
@@ -764,13 +766,67 @@ export class AtlassianClient {
    *  host). Uses an idle timeout — aborts only after downloadIdleMs of no
    *  progress — so large but healthy downloads are not cut off. */
   async downloadAttachment(id: string, destPath: string): Promise<void> {
-    const instanceId = this.creds().instanceId
+    const auth = this.creds()
+    const instanceId = auth.instanceId
+    if (auth.transport === 'mcp') {
+      // Mint first (its own MCP call), then fetch immediately: the link lives 600 s.
+      const minted = await this.withRovo('jira', (ops) =>
+        ops.read<{ downloadUrl?: unknown }>('downloadJiraIssueAttachment', { attachmentId: id })
+      )
+      const url = assertMediaUrl(minted.downloadUrl, instanceId)
+      return this.streamToFile(
+        async (signal) => {
+          let res: Response
+          try {
+            // No Authorization header: the link is signed, and a REST token must never reach
+            // the media host.
+            res = await this.fetchImpl(url.href, { redirect: 'follow', signal })
+          } catch (err) {
+            throw new AtlassianError(
+              'network',
+              `Attachment download failed: ${scrubUrl((err as Error).message, url.href)}`,
+              instanceId
+            )
+          }
+          if (res.status === 401 || res.status === 403)
+            throw new AtlassianError(
+              'auth',
+              'The attachment download link was refused — try again.',
+              instanceId
+            )
+          if (!res.ok)
+            throw new AtlassianError(
+              'http',
+              `Attachment download returned HTTP ${res.status}`,
+              instanceId
+            )
+          return res
+        },
+        destPath,
+        instanceId
+      )
+    }
+    return this.streamToFile(
+      (signal) =>
+        this.request(`/rest/api/3/attachment/content/${encodeURIComponent(id)}`, {
+          signal,
+          accept: '*/*'
+        }),
+      destPath,
+      instanceId
+    )
+  }
+
+  /** Shared idle-timeout streaming download (both backends): aborts only after downloadIdleMs
+   *  without progress, never leaves a partial file. */
+  private async streamToFile(
+    open: (signal: AbortSignal) => Promise<Response>,
+    destPath: string,
+    instanceId: string
+  ): Promise<void> {
     const { signal, bump, clear } = idleAbort(this.downloadIdleMs)
     try {
-      const res = await this.request(`/rest/api/3/attachment/content/${encodeURIComponent(id)}`, {
-        signal,
-        accept: '*/*'
-      })
+      const res = await open(signal)
       if (!res.body)
         throw new AtlassianError('network', 'Attachment response had no body', instanceId)
       const tick = new Transform({
