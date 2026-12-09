@@ -92,6 +92,13 @@ describe('discoverCloud', () => {
       code: 'auth'
     })
   })
+  it('no matching site is reported as a site problem, never as "re-authorize"', async () => {
+    const err = await discoverCloud('t', 'jira', fetch200([]), 15000).catch((e: Error) => e)
+    expect((err as Error).message).toBe(
+      "Atlassian lists no site with Jira for this connector's authorization — check you authorized the right site in Settings → Connectors."
+    )
+    expect((err as Error).message).not.toMatch(/re-authori[sz]e/i)
+  })
 })
 
 const ROVO: ConnectorMap = {

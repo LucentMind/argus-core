@@ -89,7 +89,7 @@ export async function discoverCloud(
   if (!cloud)
     throw new AtlassianError(
       'auth',
-      `Your Atlassian authorization does not grant ${PRODUCT_DISPLAY[product]} access — re-authorize the connector in Settings → Connectors.`
+      `Atlassian lists no site with ${PRODUCT_DISPLAY[product]} for this connector's authorization — check you authorized the right site in Settings → Connectors.`
     )
   return { cloudId: cloud.id, siteUrl: cloud.url.replace(/\/+$/, '') }
 }
