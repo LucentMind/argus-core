@@ -16,12 +16,18 @@ const MAIN = path.resolve(__dirname, '..')
 const indexSrc = fs.readFileSync(path.join(MAIN, 'index.ts'), 'utf8')
 const preloadSrc = fs.readFileSync(path.join(MAIN, '..', 'preload', 'index.ts'), 'utf8')
 
-/** The handler body for `channel`, bounded by the NEXT `ipcMain.handle(`. */
-function handlerBody(channelExpr: string): string {
+/** Where `channel`'s handler is registered. Fails the test when there is no such handler. */
+function handlerStart(channelExpr: string): number {
   const start = indexSrc.search(
     new RegExp(`ipcMain\\.handle\\(\\s*${channelExpr.replace('.', '\\.')}\\b`)
   )
-  expect(start).toBeGreaterThan(-1)
+  expect(start, channelExpr).toBeGreaterThan(-1)
+  return start
+}
+
+/** The handler body for `channel`, bounded by the NEXT `ipcMain.handle(`. */
+function handlerBody(channelExpr: string): string {
+  const start = handlerStart(channelExpr)
   const next = indexSrc.indexOf('ipcMain.handle(', start + 1)
   return indexSrc.slice(start, next === -1 ? undefined : next)
 }
@@ -68,16 +74,26 @@ describe('the worktree IPC channels', () => {
 })
 
 describe('the boot sweep', () => {
-  it('PLANS before any handler is registered, and removes nothing on the startup path', () => {
+  it('PLANS above every handler that can start a removal, and removes nothing on the startup path', () => {
     const plan = indexSrc.indexOf('planWorktreeSweep(db, argusHome)')
     const run = indexSrc.indexOf('runWorktreeSweep(db, argusHome, worktreeSweep)')
-    const firstHandler = indexSrc.indexOf('ipcMain.handle(', plan)
     expect(plan).toBeGreaterThan(-1)
     expect(run).toBeGreaterThan(plan)
-    // The plan is taken where the staging sweep is: before the handlers that could start a
-    // removal of this process, which is what makes a `.trash-*` directory debris.
+    // The plan is taken where the staging sweep is. registerIpc() is synchronous, so no handler
+    // can RUN before it returns; what source text can pin is that the plan also sits above
+    // every handler that can start a removal of this process, which is what makes a `.trash-*`
+    // directory debris. (Other handlers register above it; none of them removes a checkout.)
     expect(plan).toBeGreaterThan(indexSrc.indexOf('sweepStaleStagingDirs(argusHome)'))
-    expect(firstHandler).toBeGreaterThan(plan)
+    for (const ch of [
+      'IPC.workspacesUnlink',
+      'IPC.prLink',
+      'IPC.prUnlink',
+      'IPC.casesDelete',
+      'IPC.casesArchive',
+      'IPC.worktreesRemove'
+    ]) {
+      expect(handlerStart(ch), ch).toBeGreaterThan(plan)
+    }
     // The removal is deferred, never awaited inline.
     const between = indexSrc.slice(plan, run)
     expect(between).toContain('setTimeout(')

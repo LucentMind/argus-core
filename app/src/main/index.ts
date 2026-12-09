@@ -2598,8 +2598,9 @@ function registerIpc(): void {
     console.warn(`[archive] swept ${sweptStaging} stale staging director(ies) from a killed run`)
   }
 
-  // The same housekeeping for repository checkouts, in two phases. LISTING happens here, before
-  // any handler registers: a `worktrees/.trash-*` directory is a checkout whose removal was cut
+  // The same housekeeping for repository checkouts, in two phases. LISTING happens here, inside
+  // this synchronous function and above every handler that can start a removal, so before any
+  // of them can run: a `worktrees/.trash-*` directory is a checkout whose removal was cut
   // short, and it is debris by construction only while no removal of THIS process can have
   // started. Nothing is deleted on the startup path. The removal itself runs later, off it:
   // deleting a large tree must never hold the window back. Orphans (checkouts no case row
