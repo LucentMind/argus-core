@@ -194,3 +194,60 @@ export const SEARCH_PAGES = [
     ]
   }
 ]
+
+export const SPACE = {
+  id: '2001',
+  key: 'ENG',
+  name: 'Engineering',
+  type: 'global',
+  status: 'current',
+  homepageId: '3001',
+  baseUrl: `${SITE}/wiki`,
+  webUrl: `${SITE}/wiki/spaces/ENG`
+}
+
+/** getConfluenceContent content_format markdown, detail full. */
+export const page = (id: string, title: string, version = 1): Record<string, unknown> => ({
+  id,
+  type: 'page',
+  title,
+  status: 'current',
+  spaceId: '2001',
+  body: { format: 'markdown', value: `# ${title}\n\nBody of ${id}.` },
+  metadata: {
+    createdAt: '2026-12-09T14:20:03.001Z',
+    version: { number: version, createdAt: '2026-12-09T14:25:00.000Z', author: USER }
+  }
+})
+
+/** getConfluenceContentDescendants depth 1, two pages of one child each. */
+export const DESCENDANT_PAGES: Record<string, unknown> = {
+  first: {
+    results: [
+      {
+        id: '3002',
+        type: 'page',
+        title: 'Runbook',
+        status: 'current',
+        parentId: '3001',
+        childPosition: 1,
+        depth: 1
+      }
+    ],
+    _links: { next: '/wiki/api/v2/agentic/content/3001/descendants?depth=1&limit=250&cursor=CUR-2' }
+  },
+  'CUR-2': {
+    results: [
+      {
+        id: '3003',
+        type: 'page',
+        title: 'FAQ',
+        status: 'current',
+        parentId: '3001',
+        childPosition: 2,
+        depth: 1
+      }
+    ],
+    _links: {}
+  }
+}
