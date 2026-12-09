@@ -503,4 +503,41 @@ describe('ReposSection unlink asks before discarding work', () => {
     expect(confirmStore.get().current).toBeNull()
     expect(unlinkMock()).toHaveBeenCalledTimes(1)
   })
+
+  const HELD = {
+    unlinked: false,
+    reason: 'failed',
+    error:
+      "EBUSY: resource busy or locked, rename 'C:\\home\\worktrees\\a' -> 'C:\\home\\worktrees\\.trash-a'"
+  }
+
+  it('says the checkout is held open, in the shared wording, when it would not leave', async () => {
+    window.argus.workspaces.unlink = vi.fn(async () => HELD) as never
+    render(<ReposSection slug="C-1" />)
+    await screen.findByText('hivemindtest')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink repo' }))
+
+    expect(await screen.findByTitle(/is held open by another program/)).toBeInTheDocument()
+    // The raw system error, with both full paths in it, is for the log and not for the rail.
+    expect(screen.queryByTitle(/EBUSY/)).not.toBeInTheDocument()
+  })
+
+  it('a later attempt replaces the earlier failure instead of leaving it on screen', async () => {
+    window.argus.workspaces.unlink = vi
+      .fn()
+      .mockResolvedValueOnce(HELD)
+      .mockResolvedValueOnce({ unlinked: true })
+    render(<ReposSection slug="C-1" />)
+    await screen.findByText('hivemindtest')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink repo' }))
+    await screen.findByTitle(/is held open by another program/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink repo' }))
+    await waitFor(() => expect(unlinkMock()).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(screen.queryByTitle(/is held open by another program/)).not.toBeInTheDocument()
+    )
+  })
 })
