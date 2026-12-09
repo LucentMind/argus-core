@@ -334,12 +334,12 @@ describe('atlassianTransport', () => {
     expect(atlassianTransport(['write:jira-work'], V1)).toBe('rest')
   })
 
-  it('agent-interface-only scopes → mcp, even on a v1 URL', () => {
+  it('agent-interface-only scopes → mcp on a v2 URL; a /v1/ URL is always rest', () => {
     // read:jira:agent-interface contains "jira" but not "jira-work" — the v2 token captured live
     expect(
       atlassianTransport(['read:jira:agent-interface', 'write:jira:agent-interface'], V2)
     ).toBe('mcp')
-    expect(atlassianTransport(['read:jira:agent-interface'], V1)).toBe('mcp')
+    expect(atlassianTransport(['read:jira:agent-interface'], V1)).toBe('rest')
   })
 
   it('no recorded scopes: a /v1/ path → rest, anything else → mcp', () => {
