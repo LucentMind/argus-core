@@ -45,7 +45,7 @@ beforeEach(() => {
       })),
       setDefault: vi.fn(async () => undefined),
       dismissPromote: vi.fn(async () => undefined),
-      unlink: vi.fn(async () => undefined)
+      unlink: vi.fn(async () => ({ unlinked: true }))
     },
     graph: {
       status: vi.fn(async () => []),
@@ -446,5 +446,61 @@ describe('ReposSection collapse', () => {
 
     expect(await screen.findByTitle('Not a git repository: C:\\not-a-repo')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Expand Repos' })).not.toBeInTheDocument()
+  })
+})
+
+describe('ReposSection unlink asks before discarding work', () => {
+  const unlinkMock = (): ReturnType<typeof vi.fn> =>
+    (window.argus.workspaces as unknown as { unlink: ReturnType<typeof vi.fn> }).unlink
+
+  it('asks when the checkout holds work, and a confirmed answer retries with force', async () => {
+    window.argus.workspaces.unlink = vi
+      .fn()
+      .mockResolvedValueOnce({ unlinked: false, reason: 'needs-confirm', state: 'dirty' })
+      .mockResolvedValueOnce({ unlinked: true })
+    render(<ReposSection slug="C-1" />)
+    await screen.findByText('hivemindtest')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink repo' }))
+    await waitFor(() => expect(confirmStore.get().current).not.toBeNull())
+    // The prompt names what is about to be lost, in the shared wording.
+    expect(String(confirmStore.get().current!.message)).toContain('has uncommitted changes')
+    await answerConfirm('confirm')
+
+    await waitFor(() => expect(unlinkMock()).toHaveBeenCalledTimes(2))
+    expect(unlinkMock().mock.calls[0]).toEqual(['C-1', 'C:\\repos\\hivemindtest'])
+    expect(unlinkMock().mock.calls[1]).toEqual(['C-1', 'C:\\repos\\hivemindtest', { force: true }])
+  })
+
+  it('declining leaves the repository linked and never forces', async () => {
+    window.argus.workspaces.unlink = vi.fn(async () => ({
+      unlinked: false,
+      reason: 'needs-confirm',
+      state: 'local-commits'
+    })) as never
+    render(<ReposSection slug="C-1" />)
+    await screen.findByText('hivemindtest')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink repo' }))
+    await answerConfirm('cancel')
+
+    await new Promise((r) => setTimeout(r, 0))
+    expect(unlinkMock()).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('hivemindtest')).toBeInTheDocument()
+  })
+
+  it('says why, and asks nothing, while the case has work in progress', async () => {
+    window.argus.workspaces.unlink = vi.fn(async () => ({
+      unlinked: false,
+      reason: 'busy'
+    })) as never
+    render(<ReposSection slug="C-1" />)
+    await screen.findByText('hivemindtest')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink repo' }))
+
+    expect(await screen.findByTitle(/work in progress/)).toBeInTheDocument()
+    expect(confirmStore.get().current).toBeNull()
+    expect(unlinkMock()).toHaveBeenCalledTimes(1)
   })
 })

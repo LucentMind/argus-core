@@ -263,6 +263,7 @@ import {
   listWorktrees,
   planWorktreeSweep,
   removeNamedWorktree,
+  removeSoleOwnedWorktree,
   runWorktreeSweep,
   worktreeBytes
 } from './services/worktreeLifecycle'
@@ -3086,13 +3087,31 @@ function registerIpc(): void {
     if (current.some((d) => repoKey(d) === key)) return
     settingsService.patch({ general: { defaultRepos: [...current, repoPath] } })
   })
-  ipcMain.handle(IPC.workspacesUnlink, async (_e, caseSlug: string, repoPath: string) => {
-    await unlinkWorkspace(db, argusHome, caseSlug, repoPath)
-    // Unlinking the last repo takes review mode away; a case left sitting in it would be
-    // stranded with an unclickable switcher.
-    await demoteIfModeUnavailable(db, argusHome, caseSlug, newSessionProvider())
-    broadcast(IPC.workspacesChanged, caseSlug)
-  })
+  ipcMain.handle(
+    IPC.workspacesUnlink,
+    async (_e, caseSlug: string, repoPath: string, opts?: { force?: boolean }) => {
+      // The checkout goes before the link does. A refusal (it holds work, the case is busy, the
+      // tree is held open) comes back as a VALUE with the repository still linked: the repo
+      // chip asks the user and calls again with `force`.
+      const res = await unlinkWorkspace(
+        db,
+        argusHome,
+        caseSlug,
+        repoPath,
+        {
+          isBusy: () => caseIsBusy(caseSlug),
+          remove: (dir, o) => removeSoleOwnedWorktree(db, argusHome, dir, o)
+        },
+        { force: opts?.force === true }
+      )
+      if (!res.unlinked) return res
+      // Unlinking the last repo takes review mode away; a case left sitting in it would be
+      // stranded with an unclickable switcher.
+      await demoteIfModeUnavailable(db, argusHome, caseSlug, newSessionProvider())
+      broadcast(IPC.workspacesChanged, caseSlug)
+      return res
+    }
+  )
   ipcMain.handle(IPC.workspacesList, (_e, caseSlug: string) =>
     listWorkspaces(db, argusHome, caseSlug)
   )

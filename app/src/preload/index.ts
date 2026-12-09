@@ -136,7 +136,11 @@ import type {
 import type { CoreUpdatePayload, UpdateStatus } from '../shared/updates'
 import type { AdapterId, CurrencyPayload } from '../shared/currency'
 import type { ArchiveResult, RestoreResult } from '../shared/archive'
-import type { WorktreeListItem, WorktreeRemoveOutcome } from '../shared/worktrees'
+import type {
+  WorkspaceUnlinkResult,
+  WorktreeListItem,
+  WorktreeRemoveOutcome
+} from '../shared/worktrees'
 import type { SeedSampleResult } from '../shared/onboarding'
 import type { PrBinding, PrRef, PrSearchResult } from '../shared/pr'
 import type { ReviewRunComposition } from '../shared/reviewCompose'
@@ -662,8 +666,12 @@ const argus = {
     dismissPromote: (repoPath: string): Promise<void> =>
       invoke(IPC.workspacesDismissPromote, repoPath),
     setDefault: (repoPath: string): Promise<void> => invoke(IPC.workspacesSetDefault, repoPath),
-    unlink: (caseSlug: string, repoPath: string) =>
-      invoke(IPC.workspacesUnlink, caseSlug, repoPath),
+    /** `needs-confirm` means the checkout holds work: ask, then call again with `force`. */
+    unlink: (
+      caseSlug: string,
+      repoPath: string,
+      opts?: { force?: boolean }
+    ): Promise<WorkspaceUnlinkResult> => invoke(IPC.workspacesUnlink, caseSlug, repoPath, opts),
     list: (caseSlug: string) => invoke(IPC.workspacesList, caseSlug),
     refs: (caseSlug: string): Promise<BundleWorkspaceRef[]> => invoke(IPC.workspacesRefs, caseSlug),
     readSnippet: (
