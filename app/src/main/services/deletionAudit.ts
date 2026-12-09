@@ -20,6 +20,7 @@ import { deletionAuditPath } from './paths'
 export type DeletionOp =
   | 'case.delete'
   | 'case.delete.residue'
+  | 'case.delete.worktrees'
   | 'case.archive'
   | 'case.archive.worktrees'
   | 'evidence.delete'

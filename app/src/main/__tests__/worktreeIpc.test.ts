@@ -131,6 +131,19 @@ describe('the triggers', () => {
     expect(call.slice(0, 200)).toContain('caseWorktrees(db, argusHome, s)')
     expect(call.slice(0, 200)).not.toContain('force')
   })
+
+  it('cases:delete reads the owned checkouts BEFORE deleteCase and discards them LAST', () => {
+    const body = handlerBody('IPC.casesDelete')
+    const owned = body.indexOf('caseWorktrees(db, argusHome, slug)')
+    const del = body.indexOf('deleteCase(db, argusHome, slug')
+    const closeApps = body.indexOf('externalAppHost?.closeCase(slug)')
+    const discard = body.indexOf('discardDeletedCaseWorktrees(db, argusHome, slug, ownedWorktrees)')
+    expect(owned).toBeGreaterThan(-1)
+    expect(del).toBeGreaterThan(owned)
+    expect(closeApps).toBeGreaterThan(del)
+    expect(discard).toBeGreaterThan(closeApps)
+    expect(body.slice(discard - 6, discard)).toBe('await ')
+  })
 })
 
 describe('the preload bridge', () => {

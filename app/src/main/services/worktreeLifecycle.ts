@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { caseWorktreeDir, withRepoLock, worktreesRoot } from './workspaces'
 import { casePrWorktreeDir, type GitRunner } from './prWorktree'
+import { appendDeletionAudit } from './deletionAudit'
 import type {
   WorktreeListItem,
   WorktreeReleaseResult,
@@ -515,4 +516,42 @@ export function removeSoleOwnedWorktree(
     precondition: () => (expectedWorktrees(db, argusHome).get(name) ?? []).length <= 1,
     prStillBound: prBoundInDb(db)
   })
+}
+
+// — deleting a case —
+
+/**
+ * The last step of deleting a case: its checkouts go, forced, and the audit says what went.
+ * `owned` MUST have been computed before `deleteCase` ran. Afterwards no row says what the case
+ * owned, and the same directories read as orphans.
+ */
+export async function discardDeletedCaseWorktrees(
+  db: DatabaseSync,
+  argusHome: string,
+  caseSlug: string,
+  owned: WorktreeEntry[],
+  deps: { run?: GitRunner; rename?: (from: string, to: string) => void } = {}
+): Promise<WorktreeReleaseResult[]> {
+  if (owned.length === 0) return []
+  const results = await releaseWorktrees(db, argusHome, owned, {
+    force: true,
+    measure: true,
+    run: deps.run,
+    rename: deps.rename
+  })
+  try {
+    appendDeletionAudit(argusHome, 'case.delete.worktrees', caseSlug, {
+      worktrees: results.map((r) => ({
+        name: r.name,
+        left: r.outcome.result === 'removed',
+        // What a forced removal took with it; null when the checkout was clean.
+        discarded: r.outcome.result === 'removed' ? (r.outcome.discarded ?? null) : null,
+        bytes: r.bytes,
+        ...(r.outcome.result === 'failed' ? { error: r.outcome.error } : {})
+      }))
+    })
+  } catch (err) {
+    console.warn(`[worktrees] deletion audit for ${caseSlug} failed:`, err)
+  }
+  return results
 }

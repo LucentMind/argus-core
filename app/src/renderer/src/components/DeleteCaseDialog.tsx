@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ModalShell } from './ModalShell'
 import { formatMb } from '../lib/evidenceDisplay'
+import { describeWorktreeState, type WorktreeListItem } from '../../../shared/worktrees'
 
 /**
  * Type-the-slug confirmation — case deletion is the highest-blast-radius action in the app.
@@ -43,6 +44,26 @@ export function DeleteCaseDialog({
   // must not render as one that is missing.
   const [bytes, setBytes] = useState<number | null | undefined>(undefined)
   const match = typed === slug
+  /** The repository checkouts this delete will force out. Advisory: the delete removes them
+   *  whether or not this could be read, and one that changes after the dialog opened is still
+   *  removed, the same check-then-act limit the bundle size above has. */
+  const [checkouts, setCheckouts] = useState<WorktreeListItem[]>([])
+
+  useEffect(() => {
+    let live = true
+    void (async () => {
+      try {
+        const list = await window.argus.worktrees.forCase(slug)
+        if (live) setCheckouts(Array.isArray(list) ? list : [])
+      } catch {
+        // Nothing to name. The dialog's own sentence still stands.
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [slug])
+  const risky = checkouts.filter((c) => c.state !== 'clean')
 
   // Spec §7: the archived branch "states the bundle's actual size" — a confirmation that does not
   // name what it destroys is not a confirmation. Read off the file through `cases.archiveSize`
@@ -102,6 +123,21 @@ export function DeleteCaseDialog({
             : 'Permanently deletes the case, its evidence, chats, and findings. There is no archive bundle for this case, so nothing is kept. This cannot be undone. '}
           Type <span className="font-mono text-defect">{slug}</span> to confirm.
         </p>
+        {checkouts.length > 0 && (
+          <div className="text-xs text-dim">
+            <p>
+              Also removes {checkouts.length} repository{' '}
+              {checkouts.length === 1 ? 'checkout' : 'checkouts'}.
+            </p>
+            {/* A confirmation that does not name what it destroys is not a confirmation. */}
+            {risky.map((c) => (
+              <p key={c.name} className="text-danger">
+                <span className="font-mono">{c.name}</span> {describeWorktreeState(c.state)}, and
+                that will be discarded.
+              </p>
+            ))}
+          </div>
+        )}
         <input
           autoFocus
           aria-label="Confirm slug"
