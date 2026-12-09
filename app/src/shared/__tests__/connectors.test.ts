@@ -9,6 +9,8 @@ import {
   CONNECTOR_FORMS,
   ROVO_FORM_EXTRAS,
   DEFAULT_PRESETS,
+  ROVO_V2_URL,
+  isRetiringRovoUrl,
   presetsSchema,
   type StdioConnectorConfig,
   type HttpConnectorConfig
@@ -116,11 +118,20 @@ describe('forms and preset', () => {
     expect(rovo.kind).toBe('http')
     expect(rovo.displayName).toBe('Atlassian Rovo')
     expect(rovo.config).toMatchObject({
-      url: 'https://mcp.atlassian.com/v1/mcp/authv2',
+      url: 'https://mcp.atlassian.com/v2/mcp',
       transport: 'http',
       oauth: true
     })
     expect(presetsSchema.parse(DEFAULT_PRESETS)).toMatchObject(DEFAULT_PRESETS)
+  })
+
+  it('isRetiringRovoUrl flags only /v1/ paths', () => {
+    expect(isRetiringRovoUrl('https://mcp.atlassian.com/v1/mcp/authv2')).toBe(true)
+    expect(isRetiringRovoUrl('https://mcp.atlassian.com/v1/sse')).toBe(true)
+    expect(isRetiringRovoUrl(ROVO_V2_URL)).toBe(false)
+    expect(isRetiringRovoUrl('')).toBe(false)
+    expect(isRetiringRovoUrl(undefined)).toBe(false)
+    expect(isRetiringRovoUrl('not a url')).toBe(false)
   })
 
   it('presetsSchema round-trips unknown presets and keys', () => {

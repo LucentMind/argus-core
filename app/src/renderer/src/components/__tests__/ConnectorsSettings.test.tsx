@@ -209,6 +209,37 @@ describe('ConnectorsSettings', () => {
     expect(await screen.findByText('boom')).toBeTruthy()
   })
 
+  it('a Rovo card on a v1 URL shows the retirement notice; a v2 card does not', async () => {
+    render(<ConnectorsSettings />)
+    expect(
+      await screen.findByText(
+        'Atlassian retires this endpoint on 1 March 2027. Change the URL to https://mcp.atlassian.com/v2/mcp and authorize again.'
+      )
+    ).toBeInTheDocument()
+  })
+
+  it('no retirement notice on a v2 Rovo card or a non-Rovo card', async () => {
+    currentPayload = basePayload({
+      connectors: {
+        rovo: {
+          kind: 'http',
+          displayName: 'Atlassian Rovo',
+          preset: 'rovo',
+          enabled: true,
+          config: { url: 'https://mcp.atlassian.com/v2/mcp', transport: 'http', oauth: true }
+        },
+        other: {
+          kind: 'http',
+          enabled: true,
+          config: { url: 'https://example.com/v1/mcp', transport: 'http' }
+        }
+      }
+    })
+    render(<ConnectorsSettings />)
+    await screen.findByText('Atlassian Rovo')
+    expect(screen.queryByText(/retires this endpoint/)).toBeNull()
+  })
+
   it('unauthorized oauth card shows Authorize…, disabled without url, inline error on failure', async () => {
     currentPayload = basePayload({
       oauth: { rovo: 'not-authorized', nourl: 'not-authorized' },
