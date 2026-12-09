@@ -82,6 +82,21 @@ export interface McpServiceDeps {
   now?: () => number
 }
 
+/** A short-lived connection for several tool calls (spec §4.2). Never throws on isError. */
+export interface McpSession {
+  call(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>
+  close(): Promise<void>
+}
+
+function joinText(content: unknown): string {
+  return (
+    (content as Array<{ type: string; text?: string }> | undefined)
+      ?.filter((c) => c.type === 'text' && typeof c.text === 'string')
+      .map((c) => c.text)
+      .join('\n') ?? ''
+  )
+}
+
 /**
  * Registers a stdio probe's child pid so Diagnostics can label it tier A ("Argus spawned
  * this, we know what it is") instead of inferring it from the command line. Exported so
@@ -227,31 +242,50 @@ export class McpService {
   }
 
   /**
-   * One-shot tool call: connect → callTool → teardown (same lifecycle as probe(), not
-   * the composed session transport). Returns the result's text content blocks joined
-   * with newline; throws on `isError` results using that text as the message.
+   * Opens one connection (same connect() as probe/callTool: OAuth refresh, secret refs, stdio
+   * pid label) and keeps it until close(). Each call keeps its own per-call timeout.
    */
-  async callTool(instanceId: string, name: string, args: Record<string, unknown>): Promise<string> {
+  async session(instanceId: string): Promise<McpSession> {
     const inst = this.deps.registry.get()[instanceId]
     if (!inst) throw new Error(`unknown connector: ${instanceId}`)
-    // Constructed here (not inside connect()) so the finally can always tear it
-    // down — mirrors probe()'s reasoning.
-    const client = new Client({ name: 'argus-calltool', version: '1.0.0' })
+    const client = new Client({ name: 'argus-session', version: '1.0.0' })
+    let stdioPid: number | null = null
     try {
-      await this.withTimeout(this.connect(client, instanceId, inst), 'connect')
-      const res = await this.withTimeout(
-        client.callTool({ name, arguments: args }),
-        `callTool ${name}`
-      )
-      const text =
-        (res.content as Array<{ type: string; text?: string }> | undefined)
-          ?.filter((c) => c.type === 'text' && typeof c.text === 'string')
-          .map((c) => c.text)
-          .join('\n') ?? ''
-      if (res.isError) throw new Error(text || `tool ${name} failed`)
-      return text
-    } finally {
+      stdioPid = await this.withTimeout(this.connect(client, instanceId, inst), 'connect')
+    } catch (err) {
       await client.close().catch(() => {})
+      throw err
+    }
+    let closed = false
+    return {
+      call: async (name, args) => {
+        const res = await this.withTimeout(
+          client.callTool({ name, arguments: args }),
+          `callTool ${name}`
+        )
+        return { text: joinText(res.content), isError: res.isError === true }
+      },
+      close: async () => {
+        if (closed) return
+        closed = true
+        if (stdioPid != null) this.deps.processLabels?.unregister(stdioPid)
+        await client.close().catch(() => {})
+      }
+    }
+  }
+
+  /**
+   * One-shot tool call on a session: returns the result's text blocks joined with newline;
+   * throws on `isError` results using that text as the message.
+   */
+  async callTool(instanceId: string, name: string, args: Record<string, unknown>): Promise<string> {
+    const s = await this.session(instanceId)
+    try {
+      const r = await s.call(name, args)
+      if (r.isError) throw new Error(r.text || `tool ${name} failed`)
+      return r.text
+    } finally {
+      await s.close()
     }
   }
 

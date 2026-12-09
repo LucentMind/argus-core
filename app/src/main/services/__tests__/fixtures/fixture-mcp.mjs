@@ -18,6 +18,10 @@ const TOOLS = [
   { name: 'frobnicate', description: 'Unclassifiable', inputSchema: obj }
 ]
 
+// Per-process counter: one stdio process == one connection, so a session that reuses its
+// connection sees 1, 2, … while a fresh connection starts at 1 again.
+let callCount = 0
+
 const server = new Server({ name: 'fixture', version: '1.0.0' }, { capabilities: { tools: {} } })
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }))
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
@@ -33,6 +37,10 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     }
   if (name === 'fail_tool')
     return { content: [{ type: 'text', text: 'boom: bad input' }], isError: true }
+  if (name === 'count_calls') {
+    callCount += 1
+    return { content: [{ type: 'text', text: String(callCount) }] }
+  }
   return { content: [{ type: 'text', text: `ran ${name}` }] }
 })
 await server.connect(new StdioServerTransport())

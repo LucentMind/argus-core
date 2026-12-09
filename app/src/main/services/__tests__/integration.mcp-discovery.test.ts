@@ -472,3 +472,56 @@ describe('fingerprintServers', () => {
     )
   })
 })
+
+describe('McpService.session', () => {
+  const fixture = (): void => {
+    registry.patch({
+      fix: { kind: 'stdio', config: { command: process.execPath, args: [FIXTURE] } }
+    })
+  }
+
+  it('reuses one connection for every call until closed', async () => {
+    fixture()
+    const svc = new McpService({ registry, secrets, toolRisk: () => ({}) })
+    const s = await svc.session('fix')
+    try {
+      expect(await s.call('count_calls', {})).toEqual({ text: '1', isError: false })
+      expect(await s.call('count_calls', {})).toEqual({ text: '2', isError: false })
+    } finally {
+      await s.close()
+    }
+    const s2 = await svc.session('fix')
+    try {
+      expect((await s2.call('count_calls', {})).text).toBe('1')
+    } finally {
+      await s2.close()
+    }
+  }, 30000)
+
+  it('returns isError results instead of throwing, joined like callTool', async () => {
+    fixture()
+    const svc = new McpService({ registry, secrets, toolRisk: () => ({}) })
+    const s = await svc.session('fix')
+    try {
+      expect(await s.call('fail_tool', {})).toEqual({ text: 'boom: bad input', isError: true })
+      expect(await s.call('multi_text', {})).toEqual({ text: 'first\nsecond', isError: false })
+    } finally {
+      await s.close()
+    }
+  }, 30000)
+
+  it('rejects an unknown connector', async () => {
+    const svc = new McpService({ registry, secrets, toolRisk: () => ({}) })
+    await expect(svc.session('ghost')).rejects.toThrow(/unknown connector/)
+  })
+
+  it('unregisters the stdio pid label on close', async () => {
+    fixture()
+    const labels = new ProcessLabels()
+    const unregister = vi.spyOn(labels, 'unregister')
+    const svc = new McpService({ registry, secrets, toolRisk: () => ({}), processLabels: labels })
+    const s = await svc.session('fix')
+    await s.close()
+    expect(unregister).toHaveBeenCalledTimes(1)
+  }, 30000)
+})
