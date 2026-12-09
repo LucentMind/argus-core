@@ -115,6 +115,9 @@ export function ReposSection({
 
   async function unlink(w: WorkspaceInfo): Promise<void> {
     const name = w.path.split(/[\\/]/).pop() ?? w.path
+    // A new attempt supersedes what the last one reported: without this, a retry that works
+    // leaves "was not removed" on the rail above a repository that is no longer linked.
+    for (const p of pending.items) if (p.name === name && p.error) pending.dismiss(p.id)
     try {
       let res = await window.argus.workspaces.unlink(slug, w.path)
       // The case's checkout of this repository holds something. Unlinking used to discard it
@@ -136,9 +139,11 @@ export function ReposSection({
           res.reason === 'busy'
             ? 'This case has work in progress that may be using the checkout. Stop it, then unlink.'
             : res.reason === 'failed'
-              ? `The checkout could not be removed: ${res.error}`
+              ? `The checkout was not removed: it ${describeWorktreeState('failed')}. Close whatever is using it, then unlink again.`
               : `The checkout still ${describeWorktreeState(res.state)}.`
         )
+        // The system error names two full paths; it belongs in the log, not on the rail.
+        if (res.reason === 'failed') console.warn(`[repos] unlink ${name}: ${res.error}`)
         return
       }
       await reload()
