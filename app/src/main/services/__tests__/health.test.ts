@@ -238,9 +238,7 @@ describe('HealthService', () => {
       })
     )
     await svc.run(['confluence-rest'], (r) => results.push(r))
-    expect(results[0].fixHint).toBe(
-      'Re-authorize the Atlassian connector (Settings → Connectors).'
-    )
+    expect(results[0].fixHint).toBe('Re-authorize the Atlassian connector (Settings → Connectors).')
   })
 
   it('confluence-rest row appears when a space is configured and maps check results', async () => {
