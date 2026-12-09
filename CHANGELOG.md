@@ -121,6 +121,12 @@
   every five minutes per enabled instance, on every settings write, and on each catalog fetch.
   Both now send no user message at all and read the CLI's `initialize` handshake instead (account,
   subscription, version, models), which leaves no request to the model.
+- A one-shot model call that failed on an API error (an expired or invalid login, billing, a
+  rate limit) returned the error text as if it were the answer. Reference sync then offered
+  "Failed to authenticate: OAuth session expired and could not be refreshed" as a reference
+  draft, and other one-shot features (RCA drafting, distillation) could store the error the same
+  way. The CLI reports such a turn as a `success` result flagged `is_error`; the Claude driver
+  now treats that as a failure, so reference sync lists the file under failures instead.
 
 **Atlassian Rovo v2**
 

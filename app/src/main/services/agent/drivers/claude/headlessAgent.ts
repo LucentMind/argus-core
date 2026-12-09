@@ -7,6 +7,7 @@ import {
 } from '../../driver'
 import type { CreateQueryFn } from '.'
 import { claudeSpawnEnv, resolveClaudeCliPath } from './cliPath'
+import { apiErrorText } from './headless'
 import { agentScratchCwd } from '../../scratchCwd'
 import { AsyncQueue } from '../../asyncQueue'
 
@@ -180,6 +181,10 @@ async function collectAgentRun(
         if (!hadAnyContent) throw new Error(`headless agent run failed: ${String(msg.subtype)}`)
         return toResult(state, 'iterations', String(msg.subtype))
       }
+      // An API error (failed login, billing, rate limit) is not a budget cutoff: its text is the
+      // error, not an answer, so there is nothing to harvest — fail like runHeadless does.
+      const apiError = apiErrorText(msg)
+      if (apiError) throw new Error(`headless agent run failed: ${apiError}`)
       return toResult(state)
     }
   }
