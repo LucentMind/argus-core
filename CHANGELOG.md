@@ -130,14 +130,13 @@
 - A destructive Atlassian operation could run through Rovo v2 at MEDIUM risk. The v2 endpoint
   (`/v2/mcp`) runs most operations through three generic tools, `executeRead`, `executeWrite`
   and `executeDestructive` (`{cloudId, name, inputs}`), and only lets a destructive operation
-  (a removal, a permission revoke, closing a sprint) through `executeDestructive`. All three
-  were rated MEDIUM by name, so one "allow for session" on `executeDestructive` approved every
-  later destructive operation, and one on `executeWrite` every later write. Argus now rates
-  `executeDestructive` and `executeWrite` HIGH, with no session grant: each call gets its own
-  approval card, and an unattended run denies it. Settings → Connectors shows the new rating
-  the next time the connector's tools are listed (the gate itself applies at once).
-  `executeRead` stays MEDIUM, v1's named tools are unchanged, and a per-tool risk override
-  still wins.
+  (a removal, a permission revoke, closing a sprint) through `executeDestructive`. That tool was
+  rated MEDIUM by name, so one "allow for session" on it approved every later destructive
+  operation. Argus now rates `executeDestructive` HIGH, with no session grant: each call gets
+  its own approval card, and an unattended run denies it. Settings → Connectors shows the new
+  rating the next time the connector's tools are listed (the gate itself applies at once).
+  `executeWrite` (creates and edits only) and `executeRead` stay MEDIUM, like v1's named
+  creates and reads; v1's named tools are unchanged, and a per-tool risk override still wins.
 
 **Atlassian Rovo v2**
 

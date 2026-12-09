@@ -12,11 +12,12 @@ import {
 // Atlassian Rovo v2 (`https://mcp.atlassian.com/v2/mcp`) runs its deferred operations through
 // three dispatchers, `executeRead` / `executeWrite` / `executeDestructive`, each taking
 // `{cloudId, name, inputs}`. The server only lets a destructive operation through
-// `executeDestructive` and a write through `executeWrite` (it answers 403 otherwise), so the two
-// write dispatchers are where v1's named destructive and write tools went. These tests drive the
-// real CaseSession seams — the interactive canUseTool path and BOTH unattended deny seams — so a
-// regression in any one of them shows up, not just in the classifier (see the unattended-session
-// boundary notes: killing one seam leaves the other's tests green).
+// `executeDestructive` and a write through `executeWrite` (it answers 403 otherwise), so
+// `executeDestructive` is where v1's named destructive tools went: it must gate as HIGH, while
+// `executeWrite` and `executeRead` stay MEDIUM like v1's named creates and reads. These tests
+// drive the real CaseSession seams — the interactive canUseTool path and BOTH unattended deny
+// seams — so a regression in any one of them shows up, not just in the classifier (see the
+// unattended-session boundary notes: killing one seam leaves the other's tests green).
 //
 // Operation names are ones the live server routes to each dispatcher; every input is synthetic.
 
@@ -25,11 +26,6 @@ const CASES = [
     tool: 'mcp__rovo__executeDestructive',
     first: { cloudId: 'cloud-1', name: 'removeConfluenceReaction', inputs: { contentId: '100' } },
     second: { cloudId: 'cloud-1', name: 'manageJiraSprint', inputs: { action: 'close' } }
-  },
-  {
-    tool: 'mcp__rovo__executeWrite',
-    first: { cloudId: 'cloud-1', name: 'createJiraIssueLink', inputs: { type: 'Blocks' } },
-    second: { cloudId: 'cloud-1', name: 'convertJiraIssueHierarchy', inputs: { issue: 'DEMO-1' } }
   }
 ] as const
 
@@ -112,23 +108,19 @@ describe.each(CASES)('Rovo v2 $tool is gated as HIGH', ({ tool, first, second })
   })
 })
 
-describe('Rovo v2 executeRead', () => {
-  it('control: stays MEDIUM on the same path', async () => {
+describe.each([
+  { tool: 'mcp__rovo__executeWrite', input: { cloudId: 'cloud-1', name: 'createJiraIssueLink' } },
+  { tool: 'mcp__rovo__executeRead', input: { cloudId: 'cloud-1', name: 'listJiraBoards' } }
+])('Rovo v2 $tool', ({ tool, input }) => {
+  it('control: stays MEDIUM, with a per-tool session grant key', async () => {
     const sdk = fakeSdk()
     const s = h.makeSession(sdk)
     s.send('go')
     const canUse = await canUseToolOf(sdk)
-    const p = canUse(
-      'mcp__rovo__executeRead',
-      { cloudId: 'cloud-1', name: 'listJiraBoards' },
-      { signal: new AbortController().signal }
-    )
+    const p = canUse(tool, input, { signal: new AbortController().signal })
     await flush()
     const opened = h.events.find((e) => e.type === 'request.opened')!
-    expect(opened.payload).toMatchObject({
-      risk: 'MEDIUM',
-      grantKey: 'medium:mcp__rovo__executeRead'
-    })
+    expect(opened.payload).toMatchObject({ tool, risk: 'MEDIUM', grantKey: `medium:${tool}` })
     s.respond({ requestId: (opened.payload as { requestId: string }).requestId, kind: 'deny' })
     await p
     await s.stop('stopped')
