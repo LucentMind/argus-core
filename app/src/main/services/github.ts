@@ -6,6 +6,7 @@ import {
   bucketOfStatusContext,
   rollupOf,
   type PrCheck,
+  type PrRollup,
   type PrStatus
 } from '../../shared/prStatus'
 import { AtlassianError } from './atlassian'
@@ -252,20 +253,16 @@ const NAME_RE = /^[A-Za-z0-9._-]+$/
  */
 export function buildPrStatusQuery(targets: PrTarget[]): string {
   const blocks = targets.map((t, i) => {
-    if (!NAME_RE.test(t.owner) || !NAME_RE.test(t.repo)) {
-      throw new Error(`Invalid repository name: ${t.owner}/${t.repo}`)
-    }
-    if (!Number.isInteger(t.number)) {
-      throw new Error(`Invalid pull request number: ${t.number}`)
-    }
+    assertTarget(t)
+    // `oid` pins any follow-up page to THIS commit (see `buildContextPageQuery`); `state` is
+    // GitHub's own verdict, read only to catch a list that cannot explain it (`reconcile`).
     return `  t${i}: repository(owner: "${t.owner}", name: "${t.repo}") {
     pullRequest(number: ${t.number}) {
       number url state isDraft mergeable mergeStateStatus reviewDecision
-      commits(last: 1) { nodes { commit { statusCheckRollup {
-        contexts(first: 100) { nodes {
-          __typename
-          ... on CheckRun { name status conclusion isRequired(pullRequestNumber: ${t.number}) detailsUrl }
-          ... on StatusContext { context state isRequired(pullRequestNumber: ${t.number}) targetUrl }
+      commits(last: 1) { nodes { commit { oid statusCheckRollup {
+        state
+        contexts(first: ${CONTEXT_PAGE_SIZE}) { ${PAGE_INFO} nodes {
+          ${contextFields(t.number)}
         } }
       } } } }
     }
@@ -274,9 +271,82 @@ export function buildPrStatusQuery(targets: PrTarget[]): string {
   return `query {\n${blocks.join('\n')}\n}`
 }
 
-interface GraphQlBody {
-  data?: Record<string, { pullRequest: RawPr | null } | null>
+/** GitHub's per-connection maximum. A pull request can carry far more contexts than this —
+ *  vercel/next.js PRs routinely carry 110–130, and #255 was filed against one with 293. */
+const CONTEXT_PAGE_SIZE = 100
+
+/** Pages read per pull request, the first included, before giving up. Each page is one more
+ *  `gh` round trip on the poll; a pull request past this many checks shows `unavailable` with
+ *  the reason, never a verdict over the part that was read. */
+const MAX_CONTEXT_PAGES = 10
+
+const PAGE_INFO = 'pageInfo { hasNextPage endCursor }'
+
+/** A git object id: SHA-1, or SHA-256 for a repository that uses it. */
+const OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+
+/** GitHub's cursors are opaque base64 (`MTAw` is "100"). Anything else is refused rather than
+ *  interpolated into a GraphQL string literal. */
+const CURSOR_RE = /^[A-Za-z0-9+/=_-]+$/
+
+function assertTarget(t: PrTarget): void {
+  if (!NAME_RE.test(t.owner) || !NAME_RE.test(t.repo)) {
+    throw new Error(`Invalid repository name: ${t.owner}/${t.repo}`)
+  }
+  if (!Number.isInteger(t.number)) {
+    throw new Error(`Invalid pull request number: ${t.number}`)
+  }
+}
+
+/** One context's fields — identical on the first page and every later one, so a check reads
+ *  the same whichever page it landed on. */
+function contextFields(number: number): string {
+  return `__typename
+          ... on CheckRun { name status conclusion isRequired(pullRequestNumber: ${number}) detailsUrl }
+          ... on StatusContext { context state isRequired(pullRequestNumber: ${number}) targetUrl }`
+}
+
+/** One pull request still owed a page: where its contexts continue from. */
+export interface ContextPage {
+  /** The alias the first query gave this target (`t3`), kept so errors map back by path. */
+  alias: string
+  target: PrTarget
+  oid: string
+  cursor: string
+}
+
+/**
+ * The next page of contexts for every pull request that has one, in one round trip.
+ *
+ * Reached through `object(oid:)`, not `pullRequest.commits(last: 1)` again: a push between the
+ * two queries would otherwise splice the second page of a NEW commit onto the first page of the
+ * old one, and the cursor of one commit's contexts means nothing on another's.
+ */
+export function buildContextPageQuery(pages: ContextPage[]): string {
+  const blocks = pages.map(({ alias, target: t, oid, cursor }) => {
+    assertTarget(t)
+    if (!OID_RE.test(oid)) throw new Error(`Invalid commit oid: ${oid}`)
+    if (!CURSOR_RE.test(cursor)) throw new Error(`Invalid page cursor: ${cursor}`)
+    return `  ${alias}: repository(owner: "${t.owner}", name: "${t.repo}") {
+    object(oid: "${oid}") { ... on Commit { statusCheckRollup {
+      contexts(first: ${CONTEXT_PAGE_SIZE}, after: "${cursor}") { ${PAGE_INFO} nodes {
+          ${contextFields(t.number)}
+      } }
+    } } }
+  }`
+  })
+  return `query {\n${blocks.join('\n')}\n}`
+}
+
+interface GraphQlBody<T> {
+  data?: Record<string, T | null>
   errors?: { path?: (string | number)[]; message: string }[]
+}
+
+interface RawContexts {
+  /** Absent only from captures taken before paging was requested; GitHub always sends it. */
+  pageInfo?: { hasNextPage: boolean; endCursor: string | null }
+  nodes: (RawContext | null)[]
 }
 
 interface RawPr {
@@ -289,9 +359,16 @@ interface RawPr {
   reviewDecision: string | null
   commits: {
     nodes: {
-      commit: { statusCheckRollup: { contexts: { nodes: (RawContext | null)[] } } | null }
+      commit: {
+        oid?: string
+        statusCheckRollup: { state?: string | null; contexts: RawContexts } | null
+      }
     }[]
   }
+}
+
+interface RawCommitObject {
+  object: { statusCheckRollup: { contexts: RawContexts } | null } | null
 }
 
 interface RawContext {
@@ -318,8 +395,7 @@ interface RawContext {
  * that shape. Mapping the survivors would silently under-report — the missing node could be
  * the only red check — so the caller marks the whole target unavailable instead.
  */
-function checksOf(pr: RawPr): PrCheck[] | null {
-  const nodes = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []
+function checksOf(nodes: (RawContext | null)[]): PrCheck[] | null {
   if (nodes.some((n) => n === null)) return null
   return (nodes as RawContext[]).map((n) => {
     if (n.__typename === 'CheckRun') {
@@ -371,15 +447,17 @@ function unavailable(t: PrTarget, now: string, error: string): PrStatus {
 }
 
 /**
- * Every bound PR's status in one call.
+ * Every bound PR's status: one round trip for all of them, then one more per further page of
+ * checks, batched across every pull request that still has one (#255 — the first page alone
+ * is 100 contexts, and a failure on the 101st was invisible).
  *
  * `gh` exits non-zero when GraphQL reports errors even though it still prints a body carrying
  * the targets that DID resolve, so the rejection's `stdout` is parsed before giving up (design
  * decision 5 — confirmed against the real CLI in Task 1: exit 1, full JSON on stdout, the failing
- * alias named in `errors[].path[0]`). Each target then resolves independently: one deleted PR
- * marks its own case `unavailable` and leaves every other case's real status intact. A target is
- * never silently omitted from the returned map — a missing entry would let a stale cache row
- * survive.
+ * alias named in `errors[].path[0]`). Each target then resolves independently, at every page:
+ * one deleted PR, or one whose second page failed, marks its own case `unavailable` and leaves
+ * every other case's real status intact. A target is never silently omitted from the returned
+ * map — a missing entry would let a stale cache row survive.
  */
 export async function fetchPrStatuses(
   run: Runner,
@@ -389,45 +467,102 @@ export async function fetchPrStatuses(
   const out = new Map<string, PrStatus>()
   if (targets.length === 0) return out
 
-  const query = buildPrStatusQuery(targets)
-  let body: GraphQlBody | null = null
-  let failure = ''
-  try {
-    body = JSON.parse(
-      await run('gh', ['api', 'graphql', '-f', `query=${query}`], {
-        timeoutMs: GH_TIMEOUT_MS
+  const first = await runGraphQl<{ pullRequest: RawPr | null }>(run, buildPrStatusQuery(targets))
+
+  // Every target that resolved, with the contexts read for it so far. A target that fails at
+  // any page goes straight into `out` as unavailable and leaves this map — so a list that was
+  // cut short can never reach `rollupOf` (#255).
+  const read = new Map<
+    string,
+    { target: PrTarget; pr: RawPr; nodes: RawContext[]; githubState: string | null }
+  >()
+  let owed: ContextPage[] = []
+
+  targets.forEach((t, i) => {
+    const alias = `t${i}`
+    const pr = first.body?.data?.[alias]?.pullRequest ?? null
+    if (!pr) {
+      out.set(
+        prTargetKey(t),
+        unavailable(t, now, first.own(alias) || 'No data returned for this pull request.')
+      )
+      return
+    }
+    const commit = pr.commits?.nodes?.[0]?.commit
+    const contexts = commit?.statusCheckRollup?.contexts
+    const nodes = contexts?.nodes ?? []
+    if (nodes.some((n) => n === null)) {
+      out.set(
+        prTargetKey(t),
+        unavailable(t, now, first.own(alias) || 'This pull request’s checks could not be read.')
+      )
+      return
+    }
+    read.set(alias, {
+      target: t,
+      pr,
+      nodes: nodes as RawContext[],
+      githubState: commit?.statusCheckRollup?.state ?? null
+    })
+    if (contexts?.pageInfo?.hasNextPage) {
+      owed.push({
+        alias,
+        target: t,
+        oid: commit?.oid ?? '',
+        cursor: contexts.pageInfo.endCursor ?? ''
       })
-    ) as GraphQlBody
-  } catch (err) {
-    failure = ghErrorText(err)
-    const stdout = (err as { stdout?: string })?.stdout
-    if (stdout) {
-      try {
-        body = JSON.parse(stdout) as GraphQlBody
-      } catch {
-        // not JSON — every target is unavailable with `failure` below
+    }
+  })
+
+  const giveUp = (p: ContextPage, error: string): void => {
+    read.delete(p.alias)
+    out.set(prTargetKey(p.target), unavailable(p.target, now, error))
+  }
+
+  for (let pagesRead = 1; owed.length > 0; pagesRead++) {
+    if (pagesRead >= MAX_CONTEXT_PAGES) {
+      const cap = MAX_CONTEXT_PAGES * CONTEXT_PAGE_SIZE
+      for (const p of owed) {
+        giveUp(p, `This pull request has more than ${cap} checks; Argus reads at most ${cap}.`)
+      }
+      break
+    }
+    // A malformed oid or cursor is refused per target, so it cannot sink the whole batch.
+    const sendable = owed.filter((p) => {
+      const ok = OID_RE.test(p.oid) && CURSOR_RE.test(p.cursor)
+      if (!ok)
+        giveUp(
+          p,
+          'GitHub returned paging data for this pull request’s checks that Argus could not follow.'
+        )
+      return ok
+    })
+    if (sendable.length === 0) break
+
+    const page = await runGraphQl<RawCommitObject>(run, buildContextPageQuery(sendable))
+    owed = []
+    for (const p of sendable) {
+      const contexts = page.body?.data?.[p.alias]?.object?.statusCheckRollup?.contexts
+      if (!Array.isArray(contexts?.nodes) || contexts.nodes.some((n) => n === null)) {
+        giveUp(p, page.own(p.alias) || 'The rest of this pull request’s checks could not be read.')
+        continue
+      }
+      read.get(p.alias)!.nodes.push(...(contexts.nodes as RawContext[]))
+      if (contexts.pageInfo?.hasNextPage) {
+        owed.push({ ...p, cursor: contexts.pageInfo.endCursor ?? '' })
       }
     }
   }
 
-  targets.forEach((t, i) => {
+  for (const { target: t, pr, nodes, githubState } of read.values()) {
     const key = prTargetKey(t)
-    const pr = body?.data?.[`t${i}`]?.pullRequest ?? null
-    if (!pr) {
-      const own = body?.errors?.find((e) => e.path?.[0] === `t${i}`)?.message
-      out.set(key, unavailable(t, now, own || failure || 'No data returned for this pull request.'))
-      return
-    }
-    const checks = checksOf(pr)
-    if (checks === null) {
-      // `.find`, not `.map`: GraphQL emits one error per nulled node, so a 100-check pull
-      // request would otherwise write 100 identical sentences into the cache.
-      const own = body?.errors?.find((e) => e.path?.[0] === `t${i}`)?.message
-      out.set(
-        key,
-        unavailable(t, now, own || failure || 'This pull request’s checks could not be read.')
-      )
-      return
+    // Null nodes were refused page by page above, so this cannot be null here.
+    const checks = checksOf(nodes)!
+    // Computed once, over every page: a required check on page 2 changes what gates on page 1.
+    const verdict = reconcile(rollupOf(checks), checks, githubState)
+    if ('error' in verdict) {
+      out.set(key, unavailable(t, now, verdict.error))
+      continue
     }
     out.set(key, {
       owner: t.owner,
@@ -445,11 +580,81 @@ export async function fetchPrStatuses(
         ? pr.mergeStateStatus
         : 'UNKNOWN') as PrStatus['mergeStateStatus'],
       reviewDecision: (pr.reviewDecision ?? null) as PrStatus['reviewDecision'],
-      rollup: rollupOf(checks),
+      rollup: verdict.rollup,
       checks,
       fetchedAt: now,
       error: null
     })
-  })
+  }
   return out
+}
+
+/**
+ * One `gh api graphql` call, and the per-alias error lookup that goes with its body.
+ *
+ * `gh` exits non-zero when GraphQL reports errors even though it still prints a body carrying
+ * the aliases that DID resolve, so the rejection's `stdout` is parsed before giving up (design
+ * decision 5). `own(alias)` is that alias's own error, else the call's failure text: `.find`,
+ * not `.map`, because GraphQL emits one error per nulled node and a 100-check pull request would
+ * otherwise write 100 identical sentences into the cache.
+ */
+async function runGraphQl<T>(
+  run: Runner,
+  query: string
+): Promise<{ body: GraphQlBody<T> | null; own: (alias: string) => string }> {
+  let body: GraphQlBody<T> | null = null
+  let failure = ''
+  try {
+    body = JSON.parse(
+      await run('gh', ['api', 'graphql', '-f', `query=${query}`], { timeoutMs: GH_TIMEOUT_MS })
+    ) as GraphQlBody<T>
+  } catch (err) {
+    failure = ghErrorText(err)
+    const stdout = (err as { stdout?: string })?.stdout
+    if (stdout) {
+      try {
+        body = JSON.parse(stdout) as GraphQlBody<T>
+      } catch {
+        // not JSON — every alias falls back to `failure`
+      }
+    }
+  }
+  return {
+    body,
+    own: (alias) => body?.errors?.find((e) => e.path?.[0] === alias)?.message || failure
+  }
+}
+
+/**
+ * GitHub's own verdict, as a guard on Argus's — never as a replacement for it.
+ *
+ * The two use different rules on purpose (`rollupOf` lets a non-required failure or cancellation
+ * stay off red; GitHub counts both), so a plain "do they agree" test would raise false alarms on
+ * every protected repository. The question asked here is narrower: does the list Argus read
+ * contain ANYTHING that could explain GitHub's verdict? A red GitHub verdict with no failed or
+ * cancelled check in the list means a check is missing from it — a push between pages, or a
+ * limit nobody noticed, which is exactly how #255 stayed invisible. That shows `unavailable`
+ * with the reason, not green. A GitHub verdict that is still waiting (`EXPECTED` is a required
+ * status that has not reported at all, so it is in no list) turns a green rollup to `running`.
+ */
+function reconcile(
+  computed: PrRollup,
+  checks: PrCheck[],
+  githubState: string | null
+): { rollup: PrRollup } | { error: string } {
+  if (githubState === 'FAILURE' || githubState === 'ERROR') {
+    if (!checks.some((c) => c.bucket === 'fail' || c.bucket === 'cancelled')) {
+      return {
+        error:
+          'GitHub reports this pull request’s checks as failing, but none of the checks Argus read failed. Refresh to read them again.'
+      }
+    }
+  }
+  if (
+    (githubState === 'PENDING' || githubState === 'EXPECTED') &&
+    (computed === 'passing' || computed === 'none')
+  ) {
+    return { rollup: 'running' }
+  }
+  return { rollup: computed }
 }
