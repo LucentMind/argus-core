@@ -612,6 +612,24 @@ describe('postRcaReport on Rovo v2', () => {
     expect(JSON.parse(jobRow(jobId).post_results!).comment.ok).toBe(true)
   })
 
+  it('a space without an id fails the page with a clear error and creates nothing', async () => {
+    createCase(db, home, { slug: 'case-v2d', title: 'D', jiraKey: 'PROJ-13' })
+    writeArtifacts('case-v2d')
+    insertJob('case-v2d')
+    const calls: Call[] = []
+    const res = await postRcaReport(
+      v2Deps(
+        calls,
+        { 'executeRead:getConfluenceSpace': () => ({ key: 'ENG', name: 'Eng' }) },
+        { techDestination: 'confluence-page', confluenceSpaceKey: 'ENG' }
+      ),
+      'case-v2d'
+    )
+    expect(res.confluencePage).toMatchObject({ ok: false })
+    expect(res.confluencePage!.ok === false && res.confluencePage!.error).toContain('has no id')
+    expect(calls.map((c) => c.name)).not.toContain('createConfluenceContent')
+  })
+
   it('throws a configuration error when v2 is selected but no rovoTool is wired', async () => {
     createCase(db, home, { slug: 'case-v2c', title: 'C', jiraKey: 'PROJ-12' })
     writeArtifacts('case-v2c')

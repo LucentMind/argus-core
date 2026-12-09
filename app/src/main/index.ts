@@ -1071,11 +1071,11 @@ function registerIpc(): void {
   // — Atlassian REST (UI-native; the agent uses Rovo MCP) —
   const atlassianCreds = (): AtlassianAuth =>
     resolveAtlassianCreds(connectorRegistry.get(), mcpOauth)
+  // Rovo v2 path: one MCP session per AtlassianClient call / RCA post step (spec §3.3).
+  const rovoSessions: RovoSessionFactory = (instanceId) => mcpService.session(instanceId)
   // The clone link-type list is passed as a GETTER, matching every other settings-reading
   // service in this file (settingsTools, defectCorpus.sources, agent): a snapshot here would
   // pin the list to whatever was on disk at boot and need a restart to take effect.
-  // Rovo v2 path: one MCP session per AtlassianClient call / RCA post step (spec §3.3).
-  const rovoSessions: RovoSessionFactory = (instanceId) => mcpService.session(instanceId)
   const atlassian = new AtlassianClient(
     atlassianCreds,
     fetch,

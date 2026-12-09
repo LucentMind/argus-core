@@ -209,7 +209,7 @@ describe('ConnectorsSettings', () => {
     expect(await screen.findByText('boom')).toBeTruthy()
   })
 
-  it('a Rovo card on a v1 URL shows the retirement notice; a v2 card does not', async () => {
+  it('a Rovo card on a v1 URL shows the retirement notice', async () => {
     render(<ConnectorsSettings />)
     expect(
       await screen.findByText(
