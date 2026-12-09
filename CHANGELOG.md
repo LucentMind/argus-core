@@ -4,6 +4,15 @@
 
 32 commits since v2.7.0-beta.1, 65 files changed (+4,504 / −560).
 
+**Repository checkouts**
+
+- Settings → General → **Repository checkouts** lists every working copy Argus made for a case,
+  with its case, whether it holds uncommitted changes or commits no branch keeps, its size, and
+  a Remove action that asks before discarding anything.
+- Archiving a case now also removes that case's repository checkouts. A checkout that holds
+  uncommitted work, or a commit no branch keeps, is never removed by an archive: it stays, the
+  archive says which, and it is still there after a restore.
+
 ### Changed
 
 - A connector tool its MCP server marks `destructiveHint: true` is now rated HIGH, whatever its
@@ -63,6 +72,13 @@
   retires it on 1 March 2027 and how to switch.
 - On v2, ticket timestamps are minute-precision and descriptions/comments use Atlassian's own
   markdown rendering.
+- Repository checkouts are no longer left behind. Unlinking a pull request, linking a different
+  one, deleting a case and archiving a case each remove the checkouts they made, and a launch
+  removes clean checkouts that no case accounts for any more. Until now only unlinking a
+  repository removed one, so every reviewed pull request stayed on disk for good.
+- Unlinking a repository no longer silently discards uncommitted work in the case's checkout.
+  It asks first, and refuses while the case has an agent turn or routine run in progress.
+- Deleting a case now names any checkout whose uncommitted work the delete will discard.
 
 ## v2.6.1 — 2026-11-10
 
