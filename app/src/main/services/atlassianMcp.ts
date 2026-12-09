@@ -182,3 +182,19 @@ export function parseMediaUploadCommand(
   if (!auth?.startsWith('Bearer ') || !client) return null
   return { url: u.href, headers: { Authorization: auth, 'X-Client-Id': client } }
 }
+
+/** One-shot v2 tool call for callers outside AtlassianClient (RCA posting): one session, one
+ *  call, readRovo, always closed. */
+export function rovoToolCaller(
+  open: RovoSessionFactory
+): (instanceId: string, name: string, args: Record<string, unknown>) => Promise<unknown> {
+  return async (instanceId, name, args) => {
+    const session = await open(instanceId)
+    try {
+      const label = name.startsWith('execute') && typeof args.name === 'string' ? args.name : name
+      return readRovo<unknown>(label, await session.call(name, args), instanceId)
+    } finally {
+      await session.close().catch(() => {})
+    }
+  }
+}
