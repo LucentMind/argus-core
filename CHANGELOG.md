@@ -122,6 +122,21 @@
   Both now send no user message at all and read the CLI's `initialize` handshake instead (account,
   subscription, version, models), which leaves no request to the model.
 
+**Atlassian Rovo v2**
+
+- New Case, Refresh, source tickets, attachment download, the clone link-type picker, routine
+  JQL scopes, Confluence reference sync and both Atlassian Health rows now work on a Rovo
+  connector that uses the v2 endpoint (`https://mcp.atlassian.com/v2/mcp`). They failed with
+  "does not grant Jira access — re-authorize", which re-authorizing could not fix: v2 tokens
+  carry no classic REST scopes, so Argus now goes through the connector's MCP tools instead.
+  v1 connectors keep the REST path unchanged.
+- RCA posting works on v2 (it called v1-only tool names), and a post Atlassian rejects inside a
+  successful response is now recorded as failed instead of posted.
+- New Rovo connectors default to the v2 endpoint. A connector still on v1 shows that Atlassian
+  retires it on 1 March 2027 and how to switch.
+- On v2, ticket timestamps are minute-precision and descriptions/comments use Atlassian's own
+  markdown rendering.
+
 ## v2.6.0 — 2026-11-03
 
 87 commits since v2.5.0, 201 files changed (+19,819 / −370).
