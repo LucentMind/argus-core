@@ -9,7 +9,6 @@ import {
   type HttpConnectorConfig
 } from '../../shared/connectors'
 import type {
-  AtlassianErrorCode,
   CloneLink,
   JiraAttachmentInfo,
   JiraCommentInfo,
@@ -23,17 +22,8 @@ import type {
 } from '../../shared/confluence'
 import { DEFAULT_CLONE_LINK_TYPES } from '../../shared/settings'
 import { adfToMarkdown } from './adf'
-
-export class AtlassianError extends Error {
-  constructor(
-    public code: AtlassianErrorCode,
-    message: string,
-    public instanceId?: string
-  ) {
-    super(message)
-    this.name = 'AtlassianError'
-  }
-}
+import { AtlassianError } from './atlassianError'
+export { AtlassianError }
 
 export type AtlassianProduct = 'jira' | 'confluence'
 
