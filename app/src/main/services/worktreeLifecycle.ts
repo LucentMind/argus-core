@@ -6,7 +6,12 @@ import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { caseWorktreeDir, withRepoLock, worktreesRoot } from './workspaces'
 import { casePrWorktreeDir, type GitRunner } from './prWorktree'
-import type { WorktreeRemoveOutcome, WorktreeState } from '../../shared/worktrees'
+import type {
+  WorktreeListItem,
+  WorktreeReleaseResult,
+  WorktreeRemoveOutcome,
+  WorktreeState
+} from '../../shared/worktrees'
 
 const execFileAsync = promisify(execFile)
 const GIT_TIMEOUT_MS = 60_000
@@ -287,4 +292,206 @@ export function prBoundInDb(db: DatabaseSync): (repoPath: string, prNumber: numb
       .all(prNumber) as unknown as { repo_path: string }[]
     return rows.some((r) => sameRepoPath(r.repo_path, repoPath))
   }
+}
+
+// — release and sizes —
+
+/** Bytes under a checkout. Symlinks are counted as links, never followed. */
+export async function worktreeBytes(dir: string): Promise<number> {
+  let total = 0
+  const walk = async (d: string): Promise<void> => {
+    let entries: fs.Dirent[]
+    try {
+      entries = await fs.promises.readdir(d, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      const p = path.join(d, e.name)
+      if (e.isDirectory()) await walk(p)
+      else {
+        try {
+          total += (await fs.promises.lstat(p)).size
+        } catch {
+          /* vanished mid-walk */
+        }
+      }
+    }
+  }
+  await walk(dir)
+  return total
+}
+
+export interface ReleaseOptions {
+  force?: boolean
+  /** Measure each checkout before it leaves. Costs a full walk, so off unless a number is shown. */
+  measure?: boolean
+  /** The owning case has work in flight: report `busy` and touch nothing. */
+  isBusy?: () => boolean
+  /** Act only on a checkout no row owns, re-checked inside the repo lock (`skipped` otherwise).
+   *  For callers that just dropped a row and must not race the same row coming back. */
+  ifUnowned?: boolean
+  run?: GitRunner
+  rename?: (from: string, to: string) => void
+}
+
+/** Ask a set of checkouts to leave. Never throws; one outcome per entry. */
+export async function releaseWorktrees(
+  db: DatabaseSync,
+  argusHome: string,
+  entries: WorktreeEntry[],
+  opts: ReleaseOptions = {}
+): Promise<WorktreeReleaseResult[]> {
+  const out: WorktreeReleaseResult[] = []
+  for (const e of entries) {
+    if (opts.isBusy?.()) {
+      out.push({ name: e.name, outcome: { result: 'busy' }, bytes: null })
+      continue
+    }
+    let bytes: number | null = null
+    let outcome: WorktreeRemoveOutcome
+    try {
+      if (opts.measure) bytes = await worktreeBytes(e.dir)
+      outcome = await removeWorktree(argusHome, e.dir, {
+        force: opts.force,
+        repoPath: e.owners[0]?.repoPath,
+        precondition: opts.ifUnowned
+          ? () => !expectedWorktrees(db, argusHome).has(e.name)
+          : undefined,
+        prStillBound: prBoundInDb(db),
+        run: opts.run,
+        rename: opts.rename
+      })
+    } catch (err) {
+      outcome = { result: 'failed', error: (err as Error).message }
+    }
+    out.push({ name: e.name, outcome, bytes: outcome.result === 'removed' ? bytes : null })
+  }
+  return out
+}
+
+/** Summed size of the checkouts archiving this case would actually free: its clean ones. */
+export async function caseWorktreeBytes(
+  db: DatabaseSync,
+  argusHome: string,
+  caseSlug: string,
+  deps: { run?: GitRunner } = {}
+): Promise<number> {
+  let total = 0
+  for (const e of caseWorktrees(db, argusHome, caseSlug)) {
+    if ((await inspectWorktree(e.dir, deps)) === 'clean') total += await worktreeBytes(e.dir)
+  }
+  return total
+}
+
+export interface SweepPlan {
+  /** Absolute `.trash-*` directories present at boot. */
+  trash: string[]
+  /** Absolute orphan checkout directories present at boot. */
+  orphans: string[]
+}
+
+/**
+ * Phase 1 of the boot sweep. Synchronous and cheap (one readdir, two queries), and it deletes
+ * nothing. SAFE ONLY AT STARTUP, before the IPC handlers register: taking the trash list here is
+ * what makes it debris by construction, because no removal of this process can have started.
+ */
+export function planWorktreeSweep(db: DatabaseSync, argusHome: string): SweepPlan {
+  const root = worktreesRoot(argusHome)
+  const trash = readRoot(argusHome)
+    .filter((e) => e.isDirectory() && e.name.startsWith(TRASH_PREFIX))
+    .map((e) => path.join(root, e.name))
+  const orphans = listWorktrees(db, argusHome)
+    .filter((e) => e.owners.length === 0)
+    .map((e) => e.dir)
+  return { trash, orphans }
+}
+
+/** Phase 2: off the startup path. Clean orphans leave; the rest stay for the Settings list. */
+export async function runWorktreeSweep(
+  db: DatabaseSync,
+  argusHome: string,
+  plan: SweepPlan,
+  deps: { run?: GitRunner } = {}
+): Promise<{ trashRemoved: number; orphansRemoved: number; orphansKept: number }> {
+  let trashRemoved = 0
+  for (const t of plan.trash) {
+    try {
+      fs.rmSync(t, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+      trashRemoved++
+    } catch (err) {
+      console.warn(`[worktrees] could not remove ${path.basename(t)}:`, err)
+    }
+  }
+  let orphansRemoved = 0
+  let orphansKept = 0
+  for (const dir of plan.orphans) {
+    const name = path.basename(dir)
+    let outcome: WorktreeRemoveOutcome
+    try {
+      outcome = await removeWorktree(argusHome, dir, {
+        // Ownership again, inside the repo lock: a PR linked to the same case while this walk
+        // is still going writes its binding row before its checkout starts.
+        precondition: () => !expectedWorktrees(db, argusHome).has(name),
+        prStillBound: prBoundInDb(db),
+        run: deps.run
+      })
+    } catch (err) {
+      outcome = { result: 'failed', error: (err as Error).message }
+    }
+    if (outcome.result === 'removed') orphansRemoved++
+    else if (outcome.result !== 'absent' && outcome.result !== 'skipped') orphansKept++
+  }
+  return { trashRemoved, orphansRemoved, orphansKept }
+}
+
+/** Whether a case has work in flight that may be standing in one of its checkouts. */
+export type CaseBusy = (caseSlug: string) => boolean
+
+/**
+ * The checkout called `name`, or null. `name` comes from a renderer, and it is never joined
+ * onto a path: it is only ever COMPARED with the names `listWorktrees` read off the directory.
+ * So a path, a `..`, or this module's own `.trash-*` debris cannot match anything.
+ */
+export function findWorktree(
+  db: DatabaseSync,
+  argusHome: string,
+  name: string
+): WorktreeEntry | null {
+  return listWorktrees(db, argusHome).find((e) => e.name === name) ?? null
+}
+
+/** Each entry with its verdict and whether an owning case is busy. One `git status` apiece. */
+export async function describeWorktrees(
+  entries: WorktreeEntry[],
+  deps: { isCaseBusy?: CaseBusy; run?: GitRunner } = {}
+): Promise<WorktreeListItem[]> {
+  return Promise.all(
+    entries.map(async (e) => {
+      const caseSlugs = [...new Set(e.owners.map((o) => o.caseSlug))]
+      return {
+        name: e.name,
+        caseSlugs,
+        state: await inspectWorktree(e.dir, { run: deps.run }),
+        busy: caseSlugs.some((s) => deps.isCaseBusy?.(s) ?? false)
+      }
+    })
+  )
+}
+
+/** Remove one checkout by name, for the surfaces where the user points at a row. */
+export async function removeNamedWorktree(
+  db: DatabaseSync,
+  argusHome: string,
+  name: string,
+  opts: { force?: boolean; isCaseBusy?: CaseBusy; run?: GitRunner } = {}
+): Promise<WorktreeRemoveOutcome> {
+  const entry = findWorktree(db, argusHome, name)
+  if (!entry) return { result: 'absent' }
+  const [res] = await releaseWorktrees(db, argusHome, [entry], {
+    force: opts.force,
+    isBusy: () => entry.owners.some((o) => opts.isCaseBusy?.(o.caseSlug) ?? false),
+    run: opts.run
+  })
+  return res.outcome
 }
