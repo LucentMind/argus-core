@@ -495,3 +495,24 @@ export async function removeNamedWorktree(
   })
   return res.outcome
 }
+
+// — letting go while a row still exists —
+
+/**
+ * `removeWorktree` for a checkout a case is letting go of while its own row still exists (a
+ * repository being unlinked). It acts only when no OTHER row also maps to the directory name:
+ * a name two cases share is not either one's to remove alone.
+ */
+export function removeSoleOwnedWorktree(
+  db: DatabaseSync,
+  argusHome: string,
+  dir: string,
+  opts: Pick<RemoveWorktreeOptions, 'force' | 'repoPath' | 'run' | 'rename'> = {}
+): Promise<WorktreeRemoveOutcome> {
+  const name = path.basename(dir)
+  return removeWorktree(argusHome, dir, {
+    ...opts,
+    precondition: () => (expectedWorktrees(db, argusHome).get(name) ?? []).length <= 1,
+    prStillBound: prBoundInDb(db)
+  })
+}

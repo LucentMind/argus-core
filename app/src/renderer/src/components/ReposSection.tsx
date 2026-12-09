@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { WorkspaceInfo } from '../../../shared/types'
 import type { BundleWorkspaceRef } from '../../../shared/bundle'
+import { describeWorktreeState } from '../../../shared/worktrees'
 import { FolderGit2, Unlink } from 'lucide-react'
 import { Chip, IconBtn, SectionLabel, Skeleton, SkeletonRows } from './ui'
 import { RepoGraphControl } from './RepoGraphControl'
@@ -113,14 +114,39 @@ export function ReposSection({
   }
 
   async function unlink(w: WorkspaceInfo): Promise<void> {
+    const name = w.path.split(/[\\/]/).pop() ?? w.path
     try {
-      await window.argus.workspaces.unlink(slug, w.path)
+      let res = await window.argus.workspaces.unlink(slug, w.path)
+      // The case's checkout of this repository holds something. Unlinking used to discard it
+      // without a word; now the main process refuses, and this is where the user is asked.
+      if (!res.unlinked && res.reason === 'needs-confirm') {
+        const ok = await confirm({
+          title: `Unlink ${name}?`,
+          message: `This case's checkout of ${name} ${describeWorktreeState(res.state)}. Unlinking removes the checkout and discards that.`,
+          confirmLabel: 'Unlink and discard',
+          danger: true
+        })
+        if (!ok) return
+        res = await window.argus.workspaces.unlink(slug, w.path, { force: true })
+      }
+      if (!res.unlinked) {
+        const id = pending.add(name)
+        pending.fail(
+          [id],
+          res.reason === 'busy'
+            ? 'This case has work in progress that may be using the checkout. Stop it, then unlink.'
+            : res.reason === 'failed'
+              ? `The checkout could not be removed: ${res.error}`
+              : `The checkout still ${describeWorktreeState(res.state)}.`
+        )
+        return
+      }
       await reload()
     } catch (err) {
       // `git worktree remove` failing on a locked file is routine on Windows and used to be
       // completely silent. No pending chip on the way in — an unlink either happens or reports
       // why; there is nothing useful to show mid-flight.
-      const id = pending.add(w.path.split(/[\\/]/).pop() ?? w.path)
+      const id = pending.add(name)
       pending.fail([id], (err as Error).message)
     }
   }

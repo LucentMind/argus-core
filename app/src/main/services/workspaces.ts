@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { WorkspaceInfo } from '../../shared/types'
+import type { WorkspaceUnlinkResult, WorktreeRemoveOutcome } from '../../shared/worktrees'
 import { getCase } from './caseService'
 import { caseDir } from './paths'
 import { updateClaudeMdWorkspaces } from './skillsDir'
@@ -127,25 +128,58 @@ export async function linkWorkspace(
   return describeWorkspace(argusHome, caseSlug, entry)
 }
 
+export interface UnlinkWorkspaceDeps {
+  /**
+   * Makes the case's checkout of this repository leave. Injected, not imported:
+   * worktreeLifecycle.ts imports this module, and it takes the repo lock itself, so it must
+   * NOT be called from inside `withRepoLock` here (the lock is not reentrant).
+   */
+  remove: (
+    dir: string,
+    opts: { force: boolean; repoPath: string }
+  ) => Promise<WorktreeRemoveOutcome>
+  /** The case has work in flight that may be standing in the checkout. */
+  isBusy?: () => boolean
+}
+
+/**
+ * Unlink a repository from a case. The checkout goes first and the link only afterwards, so a
+ * refusal leaves the case exactly as it was: still linked, checkout untouched.
+ *
+ * This used to run `git worktree remove --force` unconditionally, which discarded whatever the
+ * checkout held without a word. Now a checkout that is not clean comes back as `needs-confirm`,
+ * and only a call with `force` (made after the user was asked) removes it.
+ */
 export async function unlinkWorkspace(
   db: DatabaseSync,
   argusHome: string,
   caseSlug: string,
-  repoPath: string
-): Promise<void> {
-  await withRepoLock(repoPath, async () => {
-    const wt = caseWorktreeDir(argusHome, caseSlug, repoPath)
-    if (fs.existsSync(wt)) {
-      await git(repoPath, 'worktree', 'remove', '--force', wt)
-      await git(repoPath, 'worktree', 'prune')
+  repoPath: string,
+  deps: UnlinkWorkspaceDeps,
+  opts: { force?: boolean } = {}
+): Promise<WorkspaceUnlinkResult> {
+  const wt = caseWorktreeDir(argusHome, caseSlug, repoPath)
+  if (fs.existsSync(wt)) {
+    // No force past this one: while the case is working, even a confirmed discard would pull
+    // the tree out from under the agent.
+    if (deps.isBusy?.()) return { unlinked: false, reason: 'busy' }
+    const outcome = await deps.remove(wt, { force: opts.force === true, repoPath })
+    if (outcome.result === 'kept') {
+      return { unlinked: false, reason: 'needs-confirm', state: outcome.state }
     }
-  })
+    if (outcome.result === 'busy') return { unlinked: false, reason: 'busy' }
+    if (outcome.result === 'failed') {
+      return { unlinked: false, reason: 'failed', error: outcome.error }
+    }
+    // removed, absent, skipped: nothing of this link's is left on disk to protect.
+  }
   writeStored(
     db,
     argusHome,
     caseSlug,
     listStoredWorkspaces(db, caseSlug).filter((w) => w.path !== repoPath)
   )
+  return { unlinked: true }
 }
 
 export async function listWorkspaces(

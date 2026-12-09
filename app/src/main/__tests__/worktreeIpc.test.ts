@@ -101,6 +101,20 @@ describe('the boot sweep', () => {
   })
 })
 
+describe('the triggers', () => {
+  it('workspaces:unlink removes through the sole-owner remover and forces only on an explicit true', () => {
+    const body = handlerBody('IPC.workspacesUnlink')
+    expect(body).toContain('removeSoleOwnedWorktree(db, argusHome, dir, o)')
+    expect(body).toContain('isBusy: () => caseIsBusy(caseSlug)')
+    expect(body).toContain('force: opts?.force === true')
+    // A refusal returns BEFORE the demotion and the broadcast: nothing changed.
+    const refuse = body.indexOf('if (!res.unlinked) return res')
+    expect(refuse).toBeGreaterThan(-1)
+    expect(body.indexOf('demoteIfModeUnavailable')).toBeGreaterThan(refuse)
+    expect(body.indexOf('broadcast(IPC.workspacesChanged')).toBeGreaterThan(refuse)
+  })
+})
+
 describe('the preload bridge', () => {
   it('exposes the worktrees surface and forwards the remove options', () => {
     expect(preloadSrc).toContain('invoke(IPC.worktreesList)')
@@ -108,5 +122,9 @@ describe('the preload bridge', () => {
     expect(preloadSrc).toContain('invoke(IPC.worktreesSize, name)')
     expect(preloadSrc).toContain('invoke(IPC.worktreesRemove, name, opts)')
     expect(preloadSrc).toContain('invoke(IPC.worktreesReveal, name)')
+  })
+
+  it('passes the unlink options through instead of dropping them', () => {
+    expect(preloadSrc).toContain('invoke(IPC.workspacesUnlink, caseSlug, repoPath, opts)')
   })
 })

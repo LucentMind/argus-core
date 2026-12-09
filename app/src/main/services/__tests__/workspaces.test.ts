@@ -14,6 +14,7 @@ import {
   workspaceSandboxRoots,
   autoLinkDefaultRepo
 } from '../workspaces'
+import { removeWorktree } from '../worktreeLifecycle'
 import type { DatabaseSync } from 'node:sqlite'
 
 function git(cwd: string, ...args: string[]): string {
@@ -94,7 +95,9 @@ describe('workspace service', () => {
   it('unlink removes the case worktree', async () => {
     await linkWorkspace(db, argusHome, 'NAV-1', repo)
     const wt = await ensureWorktree(argusHome, 'NAV-1', repo, 'feature/x')
-    await unlinkWorkspace(db, argusHome, 'NAV-1', repo)
+    await unlinkWorkspace(db, argusHome, 'NAV-1', repo, {
+      remove: (dir, o) => removeWorktree(argusHome, dir, o)
+    })
     expect(fs.existsSync(wt)).toBe(false)
     expect(await listWorkspaces(db, argusHome, 'NAV-1')).toHaveLength(0)
   })
