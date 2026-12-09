@@ -480,17 +480,17 @@ describe('AtlassianClient over Rovo MCP: uploadAttachment', () => {
     "--header 'Accept: application/json' --header 'Authorization: Bearer BEARER-SECRET' " +
     `--header 'X-Client-Id: client-1' --data-binary '@${filePath}'`
 
-  it('phase 1 → media POST → phase 2, returns the attachment id, removes the temp file', async () => {
-    let tempPath = ''
-    let tempContent = ''
+  it('phase 1 → media POST → phase 2, returns the attachment id, writes nothing to disk', async () => {
+    let phase1Path = ''
+    const tmpBefore = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('argus-rca-'))
     const posts: Array<{ url: string; init: RequestInit }> = []
     const rovo = fakeRovo({
       ...base,
       'executeWrite:uploadAttachmentToJiraIssue': (a) => {
         if (a.filePath) {
-          tempPath = String(a.filePath)
-          tempContent = fs.readFileSync(tempPath, 'utf8')
-          return { uploadCommand: CMD(tempPath), collection: 'c1', fileName: 'rca-x.md' }
+          phase1Path = String(a.filePath)
+          expect(fs.existsSync(phase1Path)).toBe(false)
+          return { uploadCommand: CMD(phase1Path), collection: 'c1', fileName: 'rca-x.md' }
         }
         expect(a).toEqual({ issueIdOrKey: 'NAV-7', fileId: 'media-1' })
         return { message: 'File attached', attachment: { attachmentId: 10002 } }
@@ -506,9 +506,9 @@ describe('AtlassianClient over Rovo MCP: uploadAttachment', () => {
       id: '10002',
       filename: 'rca-x.md'
     })
-    expect(path.isAbsolute(tempPath) && path.basename(tempPath)).toBe('rca-x.md')
-    expect(tempContent).toBe('# tech')
-    expect(fs.existsSync(tempPath)).toBe(false)
+    expect(phase1Path).toBe('/argus/rca-x.md')
+    expect(posts[0].init.body).toBe('# tech')
+    expect(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('argus-rca-'))).toEqual(tmpBefore)
     expect(posts).toHaveLength(1)
     expect(posts[0].url).toBe(
       'https://api.media.atlassian.com/file/binary?collection=c1&name=rca-x.md'
@@ -521,15 +521,15 @@ describe('AtlassianClient over Rovo MCP: uploadAttachment', () => {
     expect(rovo.stats()).toEqual({ opened: 1, closed: 1 })
   })
 
-  it('basenames a hostile filename on disk and refuses redirects on the bearer POST', async () => {
-    let tempPath = ''
+  it('basenames a hostile filename in the synthetic path and refuses redirects on the bearer POST', async () => {
+    let phase1Path = ''
     const inits: RequestInit[] = []
     const rovo = fakeRovo({
       ...base,
       'executeWrite:uploadAttachmentToJiraIssue': (a) => {
         if (a.filePath) {
-          tempPath = String(a.filePath)
-          return { uploadCommand: CMD(tempPath) }
+          phase1Path = String(a.filePath)
+          return { uploadCommand: CMD(phase1Path) }
         }
         return { attachment: { attachmentId: 10003 } }
       }
@@ -543,8 +543,7 @@ describe('AtlassianClient over Rovo MCP: uploadAttachment', () => {
       id: '10003',
       filename: '../evil.md'
     })
-    expect(path.basename(tempPath)).toBe('evil.md')
-    expect(path.basename(path.dirname(tempPath))).toMatch(/^argus-rca-/)
+    expect(phase1Path).toBe('/argus/evil.md')
     expect(inits[0].redirect).toBe('error')
   })
 

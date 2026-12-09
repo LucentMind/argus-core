@@ -1,7 +1,6 @@
 // Jira Cloud REST client — UI-native flows only (New Case / Refresh / Health).
 // The agent never calls this; its Jira access is the Rovo MCP connector.
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -896,68 +895,64 @@ export class AtlassianClient {
     content: string,
     instanceId: string
   ): Promise<{ id: string; filename: string }> {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-rca-'))
-    const filePath = path.join(dir, path.basename(filename))
-    try {
-      fs.writeFileSync(filePath, content)
-      return await this.withRovo('jira', async (ops) => {
-        const phase1 = await ops.write<{ uploadCommand?: unknown }>('uploadAttachmentToJiraIssue', {
-          issueIdOrKey: key,
-          filePath
-        })
-        const target =
-          typeof phase1.uploadCommand === 'string'
-            ? parseMediaUploadCommand(phase1.uploadCommand)
-            : null
-        if (!target)
-          throw new AtlassianError(
-            'http',
-            'Atlassian changed its attachment upload format — choose Confluence as the RCA tech destination until Argus is updated.',
-            instanceId
-          )
-        let res: Response
-        try {
-          res = await this.fetchImpl(target.url, {
-            method: 'POST',
-            headers: {
-              ...target.headers,
-              Accept: 'application/json',
-              'Content-Type': 'text/markdown'
-            },
-            body: content,
-            // The bearer rides this request: never replay it to a redirect target.
-            redirect: 'error',
-            signal: AbortSignal.timeout(this.timeoutMs)
-          })
-        } catch (err) {
-          throw new AtlassianError(
-            'network',
-            `Attachment upload failed: ${scrubUrl((err as Error).message, target.url)}`,
-            instanceId
-          )
-        }
-        if (!res.ok)
-          throw new AtlassianError(
-            res.status === 401 || res.status === 403 ? 'auth' : 'http',
-            `Attachment upload returned HTTP ${res.status}`,
-            instanceId
-          )
-        const body = (await res.json().catch(() => ({}))) as { data?: { id?: unknown } }
-        const fileId = body.data?.id
-        if (typeof fileId !== 'string' || !fileId)
-          throw new AtlassianError('http', 'Attachment upload returned no file id', instanceId)
-        const phase2 = await ops.write<{ attachment?: { attachmentId?: unknown } }>(
-          'uploadAttachmentToJiraIssue',
-          { issueIdOrKey: key, fileId }
-        )
-        const attachmentId = phase2.attachment?.attachmentId
-        if (attachmentId == null)
-          throw new AtlassianError('http', 'Attachment upload returned no records', instanceId)
-        return { id: String(attachmentId), filename }
+    // Phase 1 only needs a path string; the bytes are POSTed from memory below, so nothing
+    // is written to disk. The basename keeps a hostile filename out of the path.
+    const filePath = `/argus/${path.basename(filename)}`
+    return await this.withRovo('jira', async (ops) => {
+      const phase1 = await ops.write<{ uploadCommand?: unknown }>('uploadAttachmentToJiraIssue', {
+        issueIdOrKey: key,
+        filePath
       })
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
+      const target =
+        typeof phase1.uploadCommand === 'string'
+          ? parseMediaUploadCommand(phase1.uploadCommand)
+          : null
+      if (!target)
+        throw new AtlassianError(
+          'http',
+          'Atlassian changed its attachment upload format — choose Confluence as the RCA tech destination until Argus is updated.',
+          instanceId
+        )
+      let res: Response
+      try {
+        res = await this.fetchImpl(target.url, {
+          method: 'POST',
+          headers: {
+            ...target.headers,
+            Accept: 'application/json',
+            'Content-Type': 'text/markdown'
+          },
+          body: content,
+          // The bearer rides this request: never replay it to a redirect target.
+          redirect: 'error',
+          signal: AbortSignal.timeout(this.timeoutMs)
+        })
+      } catch (err) {
+        throw new AtlassianError(
+          'network',
+          `Attachment upload failed: ${scrubUrl((err as Error).message, target.url)}`,
+          instanceId
+        )
+      }
+      if (!res.ok)
+        throw new AtlassianError(
+          res.status === 401 || res.status === 403 ? 'auth' : 'http',
+          `Attachment upload returned HTTP ${res.status}`,
+          instanceId
+        )
+      const body = (await res.json().catch(() => ({}))) as { data?: { id?: unknown } }
+      const fileId = body.data?.id
+      if (typeof fileId !== 'string' || !fileId)
+        throw new AtlassianError('http', 'Attachment upload returned no file id', instanceId)
+      const phase2 = await ops.write<{ attachment?: { attachmentId?: unknown } }>(
+        'uploadAttachmentToJiraIssue',
+        { issueIdOrKey: key, fileId }
+      )
+      const attachmentId = phase2.attachment?.attachmentId
+      if (attachmentId == null)
+        throw new AtlassianError('http', 'Attachment upload returned no records', instanceId)
+      return { id: String(attachmentId), filename }
+    })
   }
 
   /** Cheap reachability probe for the Health page. On MCP it always makes a live call (a cached
