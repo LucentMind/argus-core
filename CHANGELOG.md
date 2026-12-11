@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-30 commits since v2.7.0-beta.1, 64 files changed (+4,479 / −453).
+32 commits since v2.7.0-beta.1, 65 files changed (+4,504 / −560).
 
 ### Changed
 
