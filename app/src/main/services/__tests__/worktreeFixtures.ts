@@ -56,7 +56,11 @@ export interface WorktreeFixture {
  * Real git on purpose: every claim in worktreeLifecycle.ts is a claim about what git does.
  */
 export function makeWorktreeFixture(): WorktreeFixture {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-wtlife-'))
+  // Canonical, because git reports canonical paths and `isRegistered` compares against them:
+  // macOS's tmpdir is `/var/…` behind the `/private/var` symlink, and the Windows CI runner's is
+  // the 8.3 short name `RUNNER~1`. Uncanonicalized, every `isRegistered(...) === true` fails there
+  // and every `=== false` passes vacuously.
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'argus-wtlife-')))
   const argusHome = path.join(tmp, 'ArgusHome')
 
   const origin = path.join(tmp, 'origin')
